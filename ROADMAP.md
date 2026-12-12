@@ -2,9 +2,14 @@
 
 [Try WordCut](https://zzgtylor.github.io/WordCut/) · [Open issues](https://github.com/zzgtylor/WordCut/issues) · [First contributions](https://github.com/zzgtylor/WordCut/labels/good%20first%20issue) · [Help wanted](https://github.com/zzgtylor/WordCut/labels/help%20wanted)
 
+## [Version 0.4.1](./docs/v0.4.1.md)
+
+- MP3 frame indexing, protected recovery of missing tails, clean clipboard text, individual review of gaps over five seconds and safeguards for unsaved work.
+- Model transfer progress, background verification during preview, resumable local jobs, Whisper Base and simplified Chinese, synchronized picture preview, and MP4 codec and size checks.
+
 ## Available in 0.4
 
-- **[Local transcription](./README.md#local-transcription)** runs Whisper Tiny on the device. Start with the first minute and continue without losing edits. Until then, the rest of the recording stays locked and intact.
+- **[Local transcription](./README.md#local-transcription)** runs Whisper Tiny or Base on the device. Start with the first minute and continue without losing edits. Until then, the rest of the recording stays locked and intact.
 - **[AI Rough Cut](./README.md#try-ai-rough-cut)** can open as soon as transcription finishes. Review repeats, fillers and long pauses, listen to each join and undo the batch in one step. Checking for retakes with Gemini is optional.
 - **[Direct MP4 export](./README.md#export-a-finished-mp4)** renders H.264 video and AAC audio in compatible browsers. XML handoff is still available.
 - **Reproducible edits.** [Listen to a human reader](https://zzgtylor.github.io/WordCut/voice/) and [watch a cut rebuilt from XML](https://zzgtylor.github.io/WordCut/examples/). Both include downloadable inputs, outputs and edit information.
@@ -37,4 +42,4 @@ Prioritize failures that lose edits or corrupt timing. Then use the listening an
 
 ## 中文
 
-0.4 版默认在本机转写，可以先试剪一分钟，再继续转写并保留修改。转写后可直接检查粗剪建议，支持的浏览器还能导出 MP4。接下来重点验证本地转写准确率、续转边界、手机竖屏素材和导出后的音画同步，同时继续跟踪真实 Gemini 转写、长时间会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。
+0.4.1 加强了 MP3 尾段、复制、长停顿和自动保存保护。默认在本机转写，可以先试剪一分钟，再继续转写并保留修改。转写后可直接检查粗剪建议，支持的浏览器还能导出 MP4。接下来重点验证本地转写准确率、续转边界、手机竖屏素材和导出后的音画同步，同时继续跟踪真实 Gemini 转写、长时间会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。

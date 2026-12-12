@@ -49,6 +49,7 @@ export function useDrafts(track: Track, history: History, initialId: string | un
     return { id, save, last }
   })
   useLayoutEffect(() => {
+    if (track.pendingHash) return
     const { last } = session
     if (!last && track.demo && !dirty) return
     if (last && last.history === history && last.track.title === track.title) return
@@ -56,5 +57,11 @@ export function useDrafts(track: Track, history: History, initialId: string | un
     // Keep the write alive if the user switches projects while IDB is persisting.
     session.save(track, history)
   }, [track, history, session, dirty])
-  return { id: session.id, ...state }
+  return {
+    id: session.id,
+    ...state,
+    retry() {
+      if (!track.pendingHash && state.status === 'error') session.save(track, history)
+    },
+  }
 }

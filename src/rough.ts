@@ -1,5 +1,13 @@
 import type { Suggestion } from './ai'
-import { defaultFillers, fillerKey, fillerWords, type Edit, type Token } from './edl'
+import {
+  defaultFillers,
+  fillerKey,
+  fillerWords,
+  gapStatus,
+  needsGapReview,
+  type Edit,
+  type Token,
+} from './edl'
 import { tr } from './i18n'
 
 export type RoughItem = Suggestion & {
@@ -8,14 +16,14 @@ export type RoughItem = Suggestion & {
   reviewFirst?: boolean
 }
 type Options = { threshold: number; keep: number; fillers: readonly string[] }
-const epsilon = 1e-7
 
 // Some recognizers return a Chinese clause in one timestamp, others split the
 // same words into individual characters. Compare normalized text, but allow
 // edits at real source-token boundaries only. A pause is never a matching word.
 const resetEn =
   /(?:^| )(?:let me (?:start (?:over|again)|try (?:that|this) again|restart|rephrase that)|let's start (?:over|again)|scratch that|sorry i (?:mean|meant))$/u
-const resetZh = /(?:我重(?:新)?说(?:一遍|一次)|重(?:新)?来一遍|重录(?:一遍|一次)|我说错了)$/u
+const resetZh =
+  /(?:我重(?:新)?[说說](?:一遍|一次)|重(?:新)?[来來]一遍|重[录錄](?:一遍|一次)|我[说說][错錯]了)$/u
 const emphasis = /[!?！？]/u
 const sentenceEnd = /[。.…]["'”’）)]?$/u
 const han = /\p{Script=Han}/u
@@ -196,7 +204,7 @@ export function roughItems(
           t.protected ||
           t.keep !== undefined ||
           t.speaker !== tokens[start].speaker ||
-          (t.kind === 'pause' && t.end - t.start > 5),
+          needsGapReview(t),
       )
     )
       continue
@@ -210,9 +218,9 @@ export function roughItems(
   tokens.forEach((t, i) => {
     if (claimed[i] || t.protected || t.deleted) return
     if (t.kind === 'pause') {
-      const duration = t.keep ?? t.end - t.start
-      if (keep > 0 && duration > Math.max(threshold, keep) + epsilon) {
-        const reviewFirst = duration > 5
+      const status = gapStatus(t, threshold, keep)
+      if (status !== 'skip') {
+        const reviewFirst = status === 'review'
         add(
           'gap',
           i,
@@ -231,7 +239,46 @@ export function roughItems(
   return items.sort((a, b) => a.start - b.start)
 }
 
-export function roughAction(items: readonly RoughItem[], keep = 0.3): Edit {
+/** A bulk selection must never grant per-gap consent, even when filtered
+ * down to a single long gap. Only a row's checkbox can grant that consent. */
+export function selectRows(
+  selected: ReadonlySet<string>,
+  rows: readonly RoughItem[],
+  include: boolean,
+  individual = false,
+) {
+  const next = new Set(selected)
+  for (const row of rows) {
+    if (!include) next.delete(row.id)
+    else if (!row.reviewFirst || (individual && rows.length === 1)) next.add(row.id)
+  }
+  return next
+}
+
+/** Preserve rejections across overlapping proposals. A new long gap is
+ * always off unless that exact gap was individually selected before. */
+export function refreshSelection(
+  rows: readonly RoughItem[],
+  selected: ReadonlySet<string>,
+  updated: readonly RoughItem[],
+) {
+  const excluded = new Set<number>()
+  for (const r of rows) if (!selected.has(r.id)) for (let i = r.start; i <= r.end; i++) excluded.add(i)
+  const next = new Set<string>()
+  for (const r of updated) {
+    if (r.reviewFirst && !selected.has(r.id)) continue
+    let skipped = false
+    for (let i = r.start; i <= r.end; i++) if (excluded.has(i)) skipped = true
+    if (!skipped) next.add(r.id)
+  }
+  return next
+}
+
+export function roughAction(
+  items: readonly RoughItem[],
+  keep = 0.3,
+  options: { threshold?: number; confirmedGaps?: number[] } = {},
+): Edit {
   const indices: number[] = [],
     gaps: number[] = []
   for (const { kind, start, end } of items) {
@@ -246,5 +293,12 @@ export function roughAction(items: readonly RoughItem[], keep = 0.3): Edit {
     if (kind === 'gap') gaps.push(start)
     else for (let i = start; i <= end; i++) indices.push(i)
   }
-  return { type: 'rough', indices, gaps, keep }
+  return {
+    type: 'rough',
+    indices,
+    gaps,
+    keep,
+    threshold: options.threshold,
+    confirmedGaps: options.confirmedGaps,
+  }
 }

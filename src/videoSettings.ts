@@ -2,7 +2,7 @@ import type { Track } from './project'
 import type { Plan } from './edl'
 import { frameEdits } from './exports'
 
-export type Resolution = 720 | 1080 | 'source'
+export type Resolution = 360 | 480 | 720 | 1080 | 'source'
 type Metadata = NonNullable<Track['video']>
 export const AUDIO_BITRATE = 128000
 export const DOWNLOAD_LIMIT_MB = 400

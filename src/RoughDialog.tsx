@@ -29,12 +29,13 @@ import {
 } from './edl'
 import { readKey, message } from './Dialogs'
 import { tr } from './i18n'
-import { roughAction, roughItems, type RoughItem } from './rough'
+import { roughAction, roughItems, selectRows, refreshSelection, type RoughItem } from './rough'
 import { usePlayer } from './player'
+import { VideoPreview } from './VideoPreview'
 import type { Track } from './project'
 import type { Suggestion } from './ai'
 
-export type RoughOptions = { threshold: number; keep: number; fillers: string[] }
+export type RoughOptions = { threshold: number; keep: number; fillers: string[]; reviewGaps?: boolean }
 type Props = {
   options: RoughOptions
   current: Plan
@@ -82,10 +83,15 @@ export function RoughDialog({
 }: Props) {
   const { tokens } = history
   const [suggestions, setSuggestions] = useState(initialSuggestions)
-  const rows = useMemo(() => roughItems(tokens, suggestions, options), [tokens, suggestions, options])
-  const [omitted, setOmitted] = useState(() => new Set(rows.filter((r) => r.reviewFirst).map((r) => r.id)))
+  const gapsOnly = !!options.reviewGaps
+  const rows = useMemo(() => {
+    const items = roughItems(tokens, suggestions, options)
+    // Opening a side-panel gap must never apply unrelated edits.
+    return gapsOnly ? items.filter((r) => r.reviewFirst) : items
+  }, [tokens, suggestions, options, gapsOnly])
+  const [checked, setChecked] = useState(() => selectRows(new Set(), rows, true))
   const [filter, setFilter] = useState<ReviewFilter>('all')
-  const [review, setReview] = useState(false)
+  const [review, setReview] = useState(gapsOnly)
   const [page, setPage] = useState(0)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
@@ -95,11 +101,14 @@ export function RoughDialog({
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
   const proposal = useMemo(() => {
-    const selected = rows.filter((r) => !omitted.has(r.id))
-    const action = roughAction(selected, options.keep)
+    const selected = rows.filter((r) => checked.has(r.id))
+    const action = roughAction(selected, options.keep, {
+      threshold: options.threshold,
+      confirmedGaps: selected.filter((r) => r.reviewFirst).map((r) => r.start),
+    })
     const next = edit(history, action)
     return { selected, action, plan: next === history ? current : buildPlan(next.tokens, track.duration) }
-  }, [rows, omitted, history, current, track.duration, options.keep])
+  }, [rows, checked, history, current, track.duration, options.keep, options.threshold])
   const { plan, action, selected } = proposal
   const playback = before ? current : plan
   // This player shares only the immutable source with the editor. Closing the
@@ -118,25 +127,22 @@ export function RoughDialog({
   const listen = rows.filter((r) => r.reviewFirst)
   const filtered =
     filter === 'all' ? rows : filter === 'listen' ? listen : rows.filter((r) => r.kind === filter)
-  const allSelected = filtered.every((r) => !omitted.has(r.id))
+  const selectable = filtered.some((r) => !r.reviewFirst)
+  const allSelected = !filtered.some((r) => !r.reviewFirst && !checked.has(r.id))
   const steps = Math.ceil(filtered.length / PAGE_SIZE)
   const hasKey = !!readKey().trim()
-  function choose(items: RoughItem[], include: boolean) {
+  function choose(items: RoughItem[], include: boolean, individual = false) {
     p.pause()
     setBefore(false)
-    setOmitted((prev) => {
-      const next = new Set(prev)
-      for (const row of items)
-        if (include) next.delete(row.id)
-        else next.add(row.id)
-      return next
-    })
+    setChecked((prev) => selectRows(prev, items, include, individual))
   }
   function jump(row: RoughItem) {
     setStarted(true)
-    setBefore(false)
-    const position = editedAt(plan, tokens[row.start].start)
-    p.play(sourceAt(plan, Math.max(0, position - 1.6)), 1, plan)
+    // Audition the original gap even if its checkbox is already selected.
+    const preview = row.reviewFirst ? current : plan
+    setBefore(!!row.reviewFirst)
+    const position = editedAt(preview, tokens[row.start].start)
+    p.play(sourceAt(preview, Math.max(0, position - 1.6)), 1, preview)
   }
   function flip(original: boolean) {
     if (before === original) return
@@ -157,21 +163,9 @@ export function RoughDialog({
         if (!ac.signal.aborted) setStatus(s)
       })
       ac.signal.throwIfAborted()
-      // A previous rejection must survive new, overlapping cloud proposals.
-      const excluded = new Set<number>()
-      for (const r of rows) if (omitted.has(r.id)) for (let i = r.start; i <= r.end; i++) excluded.add(i)
       const merged = [...suggestions, ...hits]
       const next = roughItems(tokens, merged, options)
-      setOmitted(
-        new Set(
-          next
-            .filter((r) => {
-              for (let i = r.start; i <= r.end; i++) if (excluded.has(i)) return true
-              return false
-            })
-            .map((r) => r.id),
-        ),
-      )
+      setChecked(refreshSelection(rows, checked, next))
       setSuggestions(merged)
       setAnalyzed(true)
       setFilter('all')
@@ -190,7 +184,13 @@ export function RoughDialog({
       ? tr('本地分析 + Gemini 建议', 'Local scan + Gemini suggestions')
       : tr('本地分析 · 未上传文稿', 'Local scan · No upload')
   return (
-    <Modal className="rough-dialog" title={tr('AI Rough Cut · 一键智能粗剪', 'AI Rough Cut')} close={close}>
+    <Modal
+      className="rough-dialog"
+      title={
+        gapsOnly ? tr('试听长停顿', 'Review long gaps') : tr('AI Rough Cut · 一键智能粗剪', 'AI Rough Cut')
+      }
+      close={close}
+    >
       <div className="rough-summary">
         <div className="rough-time">
           <div>
@@ -220,40 +220,41 @@ export function RoughDialog({
           </span>
         </div>
       </div>
-      <div className="rough-categories">
-        {groups.map(({ key, name, icon: Icon }) => {
-          const group = rows.filter((r) => r.kind === key)
-          const n = group.filter((r) => !omitted.has(r.id)).length
-          return (
-            <button
-              key={key}
-              disabled={!group.length || busy}
-              aria-pressed={n === 0 ? false : n === group.length ? true : 'mixed'}
-              onClick={() => choose(group, n !== group.length)}
-            >
-              <Icon size={17} />
-              <span>{name}</span>
-              <strong>{n === group.length ? n : n + '/' + group.length}</strong>
-              <i>{n > 0 && (n === group.length ? <Check size={13} /> : '−')}</i>
-            </button>
-          )
-        })}
-      </div>
-      <div className="rough-hint">
-        {rows.length
-          ? tr(
-              '停顿超过 ' + options.threshold + ' 秒时保留 ' + options.keep + ' 秒。可按类别或逐项取消。',
-              'Gaps over ' +
-                options.threshold +
-                ' s keep ' +
-                options.keep +
-                ' s. Deselect a category or review individual edits.',
-            )
-          : tr(
-              '没有找到可粗剪的片段。可调整停顿阈值或语气词选择。',
-              'No matching edits. Adjust the gap threshold or filler selection.',
-            )}
-      </div>
+      {!gapsOnly && (
+        <>
+          <div className="rough-categories">
+            {groups.map(({ key, name, icon: Icon }) => {
+              const group = rows.filter((r) => r.kind === key)
+              const n = group.filter((r) => checked.has(r.id)).length
+              const canAdd = group.some((r) => !r.reviewFirst && !checked.has(r.id))
+              return (
+                <button
+                  key={key}
+                  disabled={(!canAdd && !n) || busy}
+                  aria-pressed={n === 0 ? false : n === group.length ? true : 'mixed'}
+                  onClick={() => choose(group, canAdd)}
+                >
+                  <Icon size={17} />
+                  <span>{name}</span>
+                  <strong>{n === group.length ? n : n + '/' + group.length}</strong>
+                  <i>{n > 0 && (n === group.length ? <Check size={13} /> : '−')}</i>
+                </button>
+              )
+            })}
+          </div>
+          <div className="rough-hint">
+            {rows.length
+              ? tr(
+                  '超过 ' + options.threshold + ' 秒的停顿可缩短到 ' + options.keep + ' 秒。',
+                  'Shorten gaps over ' + options.threshold + ' s to ' + options.keep + ' s.',
+                )
+              : tr(
+                  '没有找到可粗剪的片段。可调整停顿阈值或语气词选择。',
+                  'No matching edits. Adjust the gap threshold or filler selection.',
+                )}
+          </div>
+        </>
+      )}
       {track.partial && (
         <div className="rough-protected">
           {tr(
@@ -266,22 +267,25 @@ export function RoughDialog({
         <div className="rough-caution">
           <span>
             {tr(
-              `${listen.length} 段超过 5 秒的空白默认保留，可能含人声或音乐。`,
-              `Kept ${listen.length} gaps over 5 s by default. These may include speech or music.`,
+              `${listen.length} 段停顿超过 5 秒，可能含人声或音乐。请试听后逐段勾选。`,
+              `${listen.length} ${listen.length === 1 ? 'gap' : 'gaps'} over 5 s may contain speech or music. Listen and select individually.`,
             )}
           </span>
-          <button
-            onClick={() => {
-              setFilter('listen')
-              setPage(0)
-              setReview(true)
-            }}
-          >
-            {tr('逐段检查', 'Check gaps')}
-          </button>
+          {!gapsOnly && (
+            <button
+              onClick={() => {
+                setFilter('listen')
+                setPage(0)
+                setReview(true)
+              }}
+            >
+              {tr('逐段检查', 'Check gaps')}
+            </button>
+          )}
         </div>
       )}
-      {!demo &&
+      {!gapsOnly &&
+        !demo &&
         hasKey &&
         !analyzed &&
         tokens.some((t) => t.kind === 'word' && !t.deleted && !t.protected) && (
@@ -314,34 +318,38 @@ export function RoughDialog({
               {tr('已选 ', 'Selected ')}
               {count}/{rows.length}
             </b>
-            <select
-              aria-label={tr('筛选修改', 'Filter edits')}
-              value={filter}
-              onChange={(e) => {
-                setFilter(e.target.value as ReviewFilter)
-                setPage(0)
-              }}
-            >
-              <option value="all">{tr('全部修改', 'All edits')}</option>
-              {groups.map(
-                (g) =>
-                  rows.some((r) => r.kind === g.key) && (
-                    <option key={g.key} value={g.key}>
-                      {g.name}
-                    </option>
-                  ),
-              )}
-              {listen.length > 0 && <option value="listen">{tr('超过 5 秒', 'Over 5 s')}</option>}
-            </select>
-            <button disabled={busy} onClick={() => choose(filtered, !allSelected)}>
-              {filter === 'all'
-                ? allSelected
-                  ? tr('全不选', 'Deselect all')
-                  : tr('全选', 'Select all')
-                : allSelected
-                  ? tr('取消此类', 'Clear group')
-                  : tr('选择此类', 'Select group')}
-            </button>
+            {!gapsOnly && (
+              <select
+                aria-label={tr('筛选修改', 'Filter edits')}
+                value={filter}
+                onChange={(e) => {
+                  setFilter(e.target.value as ReviewFilter)
+                  setPage(0)
+                }}
+              >
+                <option value="all">{tr('全部修改', 'All edits')}</option>
+                {groups.map(
+                  (g) =>
+                    rows.some((r) => r.kind === g.key) && (
+                      <option key={g.key} value={g.key}>
+                        {g.name}
+                      </option>
+                    ),
+                )}
+                {listen.length > 0 && <option value="listen">{tr('超过 5 秒', 'Over 5 s')}</option>}
+              </select>
+            )}
+            {selectable && (
+              <button disabled={busy} onClick={() => choose(filtered, !allSelected)}>
+                {filter === 'all'
+                  ? allSelected
+                    ? tr('全不选', 'Deselect all')
+                    : tr('全选', 'Select all')
+                  : allSelected
+                    ? tr('取消此类', 'Clear group')
+                    : tr('选择此类', 'Select group')}
+              </button>
+            )}
             {steps > 1 && (
               <>
                 <button
@@ -366,13 +374,21 @@ export function RoughDialog({
             {filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((r) => {
               const text = excerpt(r, tokens, options.keep)
               return (
-                <div key={r.id} className={omitted.has(r.id) ? 'skipped' : ''}>
+                <div key={r.id} className={checked.has(r.id) ? '' : 'skipped'}>
                   <label>
                     <input
                       type="checkbox"
                       disabled={busy}
-                      checked={!omitted.has(r.id)}
-                      onChange={(e) => choose([r], e.target.checked)}
+                      checked={checked.has(r.id)}
+                      aria-label={
+                        r.reviewFirst
+                          ? tr(
+                              '缩短 ' + fmt(tokens[r.start].start, true) + ' 的停顿',
+                              'Shorten gap at ' + fmt(tokens[r.start].start, true),
+                            )
+                          : undefined
+                      }
+                      onChange={(e) => choose([r], e.target.checked, true)}
                     />
                     <span>
                       <strong>
@@ -399,6 +415,7 @@ export function RoughDialog({
           </div>
         </section>
       )}
+      {track.video && started && <VideoPreview track={track} p={p} plan={playback} compact />}
       {started && (
         <div className="rough-play">
           <div>
@@ -439,15 +456,17 @@ export function RoughDialog({
           {p.playing ? <Pause size={15} /> : <Headphones size={16} />}
           {p.playing ? tr('暂停试听', 'Pause') : tr('试听剪辑效果', 'Preview cut')}
         </button>
-        <button
-          className="btn"
-          aria-expanded={review}
-          disabled={!rows.length}
-          onClick={() => setReview(!review)}
-        >
-          <ListChecks size={16} />
-          {review ? tr('收起修改', 'Hide edits') : tr('检查修改', 'Review edits')}
-        </button>
+        {!gapsOnly && (
+          <button
+            className="btn"
+            aria-expanded={review}
+            disabled={!rows.length}
+            onClick={() => setReview(!review)}
+          >
+            <ListChecks size={16} />
+            {review ? tr('收起修改', 'Hide edits') : tr('检查修改', 'Review edits')}
+          </button>
+        )}
         <button
           className="btn primary"
           disabled={!changed || busy}

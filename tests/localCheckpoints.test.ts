@@ -1,0 +1,189 @@
+import { test, beforeEach, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import 'fake-indexeddb/auto'
+import { openCheckpoint } from '../src/localCheckpoint'
+import { transcribeLocal, type AsrRequest, type AsrResponse } from '../src/localAsr'
+import { windows } from '../src/localAsrAudio'
+import { setLanguage } from '../src/i18n'
+import type { AudioSource } from '../src/source'
+
+const dbName = 'wordcut-local-asr'
+const mediaHash = 'b'.repeat(64)
+const audio: AudioSource = {
+  duration: 60,
+  length: 60 * 16000,
+  sampleRate: 16000,
+  numberOfChannels: 1,
+  peaks: new Float32Array(),
+  async read(start, end) {
+    return [new Float32Array(end - start).fill(start / 16000)]
+  },
+}
+const slices = [...windows(0, 60)]
+const word = { text: 'first', start: 1, end: 2, speaker: 'A' }
+
+beforeEach(async () => {
+  setLanguage('en', false)
+  await new Promise<void>((resolve, reject) => {
+    const req = indexedDB.deleteDatabase(dbName)
+    req.onsuccess = () => resolve()
+    req.onerror = () => reject(req.error)
+    req.onblocked = () => reject(new Error('Checkpoint connection leaked'))
+  })
+})
+
+function replace(t: TestContext, name: string, value: unknown) {
+  const old = Object.getOwnPropertyDescriptor(globalThis, name)
+  Object.defineProperty(globalThis, name, { value, configurable: true })
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, name, old)
+    else Reflect.deleteProperty(globalThis, name)
+  })
+}
+
+function workers(t: TestContext, interruptAt?: number) {
+  const reads: number[] = []
+  const loads: Extract<AsrRequest, { type: 'load' }>[] = []
+  const cancel = new AbortController()
+  class Stub {
+    onmessage?: (event: { data: AsrResponse }) => void
+    postMessage(msg: AsrRequest) {
+      const send = (data: AsrResponse) => queueMicrotask(() => this.onmessage?.({ data }))
+      if (msg.type === 'load') {
+        loads.push(msg)
+        send({ type: 'loading', device: 'wasm', bytes: 100 })
+        send({ type: 'result', chunks: [] })
+        return
+      }
+      const start = msg.pcm[0]
+      reads.push(start)
+      if (reads.length === interruptAt) {
+        cancel.abort()
+        return
+      }
+      // The last 'join' from one window and first 'join' in the next overlap.
+      send({
+        type: 'result',
+        detectedLanguage: 'en',
+        chunks: [
+          { text: 'join', timestamp: [2, 2.1] },
+          { text: 'at-' + start, timestamp: [3, 4] },
+          { text: 'join', timestamp: [start === 0 ? 20 : 22, start === 0 ? 20.1 : 22.1] },
+        ],
+      })
+    }
+    terminate() {}
+  }
+  replace(t, 'document', { baseURI: 'https://example.org/WordCut/' })
+  replace(t, 'Worker', Stub)
+  return { reads, loads, signal: cancel.signal }
+}
+
+test('canceled transcription resumes on reimport at the exact next window, including context, then clears checkpoints', async (t) => {
+  const { reads, loads, signal } = workers(t, 3)
+  const options = { mediaHash, model: 'base' as const }
+  await assert.rejects(transcribeLocal(audio, { ...options, signal }), { name: 'AbortError' })
+  assert.deepEqual(reads, [0, 18, 38])
+  const status: string[] = []
+  const resumed = await transcribeLocal(audio, { ...options, onProgress: (s) => status.push(s) })
+  assert.equal(loads[1].detectedLanguage, 'en')
+  assert.equal(loads[1].model, 'base')
+  assert.deepEqual(reads, [0, 18, 38, 38])
+  assert.ok(status.some((s) => s.includes('Resumed at 40 s')))
+  assert.deepEqual(
+    resumed.map((w) => w.text),
+    ['join', 'at-0', 'join', 'at-18', 'join', 'at-38'],
+  )
+  const fresh = await transcribeLocal(audio, options)
+  assert.deepEqual(resumed, fresh)
+  assert.deepEqual(reads.slice(4), [0, 18, 38])
+  assert.equal(loads.at(-1)?.detectedLanguage, undefined)
+})
+
+test('different sources, models, languages, previews and continuation boundaries cannot share checkpoints', async () => {
+  const job = await openCheckpoint(mediaHash, 'auto', 'tiny', 0, 60, 'A')
+  await job.save(slices[0], [word], 'en')
+  assert.equal((await openCheckpoint('a'.repeat(64), 'auto', 'tiny', 0, 60, 'A')).from, 0)
+  assert.equal((await openCheckpoint(mediaHash, 'auto', 'base', 0, 60, 'A')).from, 0)
+  assert.equal((await openCheckpoint(mediaHash, 'zh', 'tiny', 0, 60, 'A')).from, 0)
+  assert.equal((await openCheckpoint(mediaHash, 'auto', 'tiny', 0, 90, 'A')).from, 0)
+  assert.equal((await openCheckpoint(mediaHash, 'auto', 'tiny', 60, 120, 'A')).from, 60)
+  const resumed = await openCheckpoint(mediaHash, 'auto', 'tiny', 0, 60, 'B')
+  assert.equal(resumed.from, 20)
+  assert.deepEqual(resumed.words, [{ ...word, speaker: 'B' }])
+})
+
+test('a resumed preview continuation remains on absolute times and skips completed silent windows', async (t) => {
+  const source = { ...audio, duration: 120, length: 120 * 16000 }
+  const job = await openCheckpoint(mediaHash, 'auto', 'tiny', 60, 120, 'A')
+  await job.save([...windows(60, 120)][0], [])
+  const { reads } = workers(t)
+  const words = await transcribeLocal(source, { mediaHash, startSeconds: 60 })
+  assert.deepEqual(reads, [78, 98])
+  assert.ok(words.length && words.every((w) => w.start >= 80))
+})
+
+test('unavailable IDB cannot stop recognition; pending hash never stalls a trial', async (t) => {
+  replace(t, 'indexedDB', undefined)
+  const { reads } = workers(t)
+  const status: string[] = []
+  const words = await transcribeLocal(audio, { mediaHash, onProgress: (s) => status.push(s) })
+  assert.ok(status.some((s) => s.includes('Resume unavailable')))
+  const trial = await transcribeLocal(audio, { mediaHash: new Promise<string>(() => {}), maxSeconds: 60 })
+  assert.deepEqual(words, trial)
+  assert.deepEqual(reads, [0, 18, 38, 0, 18, 38])
+})
+
+test('damaged or missing windows invalidate the suffix only, and a stale tab cannot write or erase the new session', async () => {
+  const open = () => openCheckpoint(mediaHash, 'auto', 'tiny', 0, 60, 'A')
+  const first = await open()
+  await first.save(slices[0], [word])
+  await first.save(slices[2], [])
+  const second = await open()
+  assert.equal(second.from, 20)
+  assert.equal(await first.save(slices[1], []), false)
+  assert.equal(await first.clear(), false)
+  assert.equal(await second.save(slices[1], [{ ...word, start: 18, end: NaN }]), true)
+  const third = await open()
+  assert.equal(third.from, 20)
+  await third.save(slices[1], [])
+  const fourth = await open()
+  assert.equal(fourth.from, 40)
+  assert.deepEqual(fourth.words, [word])
+})
+
+test('old checkpoints are pruned by age and job count', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const open = (n: number) => openCheckpoint(n.toString(16).padStart(64, '0'), 'en', 'tiny', 0, 60, 'A')
+  for (let i = 1; i <= 9; i++) {
+    now += 100
+    await (await open(i)).save(slices[0], [word])
+  }
+  assert.equal((await open(9)).from, 20)
+  assert.equal((await open(1)).from, 0)
+  now += 7 * 24 * 60 * 60 * 1000 + 1
+  assert.equal((await open(9)).from, 0)
+})
+
+test('a checkpoint transaction abort causes a warning, preserves recognition and cleans the earlier prefix on success', async (t) => {
+  workers(t)
+  const put = IDBObjectStore.prototype.put
+  let writes = 0
+  t.mock.method(
+    IDBObjectStore.prototype,
+    'put',
+    function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
+      const r = put.apply(this, args)
+      if (this.name === 'parts' && ++writes === 2) this.transaction.abort()
+      return r
+    },
+  )
+  const messages: string[] = []
+  const words = await transcribeLocal(audio, { mediaHash, onProgress: (s) => messages.push(s) })
+  assert.equal(writes, 2)
+  assert.equal(words.at(-1)?.text, 'at-38')
+  assert.ok(messages.some((s) => s.includes('Resume unavailable')))
+  const next = await openCheckpoint(mediaHash, 'auto', 'tiny', 0, 60, 'A')
+  assert.equal(next.from, 0)
+})

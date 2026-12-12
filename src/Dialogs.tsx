@@ -19,6 +19,9 @@ import {
 import { type Track, openDocument } from './project'
 import { type Token, type History, tokenize } from './edl'
 import { tr, language, type Language } from './i18n'
+import { type LocalModel, modelMB, isModelCached } from './localModel'
+import { recognitionText } from './recognitionText'
+import { diskAvailable, movieAdvice, useVideoCheck } from './videoCheck'
 import { partialTokens } from './partial'
 import { Modal } from './Modal'
 import demoWords from './demo.json'
@@ -32,6 +35,7 @@ export type Project = {
   previewRough?: boolean
 }
 export type DialogName =
+  | 'guard'
   | 'import'
   | 'export'
   | 'key'
@@ -239,7 +243,7 @@ export function Help({ close }: { close: () => void }) {
         <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
           {tr('开源许可', 'Licenses')}
         </a>
-        <span>WordCut · v0.4.0</span>
+        <span>WordCut · v0.4.1</span>
       </div>
     </Modal>
   )
@@ -282,6 +286,21 @@ export function ImportDialog({
   const [data, setData] = useState<File | undefined>(files.find(isJson))
   const [mode, setMode] = useState<'device' | 'gemini' | 'json'>(data ? 'json' : 'device')
   const [spoken, setSpoken] = useState<'auto' | 'zh' | 'en'>('auto')
+  const [model, setModel] = useState<LocalModel>('tiny')
+  const [cached, setCached] = useState<LocalModel>()
+  const { check, loading: checking, failed } = useVideoCheck(media)
+  const estimate = check
+    ? movieAdvice(check.video, check.seconds, diskAvailable(), check.codecs)
+    : undefined
+  useEffect(() => {
+    let active = true
+    void isModelCached(model).then((hit) => {
+      if (active) setCached(hit ? model : undefined)
+    })
+    return () => {
+      active = false
+    }
+  }, [model])
   const [rough, setRough] = useState(true)
   const [key, setKey] = useState(readKey)
   const [error, setError] = useState('')
@@ -353,17 +372,20 @@ export function ImportDialog({
           unsaved: true,
         })
       } else if (media && mode === 'device') {
-        track = await makeTrack(media, false, signal, progress)
+        track = await makeTrack(media, false, signal, progress, undefined, trial)
         const seconds = trial && track.duration > 60 ? 60 : undefined
         const { transcribeLocal } = await import('./localAsr')
         signal.throwIfAborted()
-        const words = await transcribeLocal(track.buffer, {
+        const raw = await transcribeLocal(track.buffer, {
           signal,
           language: spoken,
+          model,
+          mediaHash: track.pendingHash ?? track.hash,
           maxSeconds: seconds,
           onProgress: progress,
         })
-        if (seconds) track.partial = { seconds, language: spoken }
+        const words = await recognitionText(raw, spoken, (message) => warnings.push(message))
+        if (seconds) track.partial = { seconds, language: spoken, model }
         const tokens = seconds
           ? partialTokens(words, track.duration, seconds)
           : tokenize(words, track.duration)
@@ -380,7 +402,10 @@ export function ImportDialog({
     } catch (e) {
       if (!signal.aborted) setError([message(e), ...warnings].join(' '))
     } finally {
-      if (!used && track && track !== current) track.buffer.dispose?.()
+      if (!used) {
+        controller.abort()
+        if (track && track !== current) track.buffer.dispose?.()
+      }
       if (ab.current === controller) {
         ab.current = null
         setStatus('')
@@ -467,12 +492,48 @@ export function ImportDialog({
             e.target.value = ''
           }}
         />
+        {checking && (
+          <p className="video-estimate">{tr('正在检查视频导出能力…', 'Checking video export…')}</p>
+        )}
+        {failed && (
+          <p className="video-estimate">
+            {tr(
+              '暂时无法预估成片大小，导出时将再次检查。',
+              'File size estimate unavailable. Export will check again.',
+            )}
+          </p>
+        )}
+        {estimate && (
+          <p className={'video-estimate' + (estimate.message ? ' caution' : '')}>
+            {check &&
+              check.seconds > 0 &&
+              tr(
+                '原时长按默认尺寸导出约 ' + Math.ceil(estimate.rows[0].mb) + ' MB。',
+                'At full length, about ' + Math.ceil(estimate.rows[0].mb) + ' MB at default size. ',
+              )}
+            {estimate.message ||
+              (diskAvailable()
+                ? tr('大文件可直接保存到磁盘。', 'Large files can save directly to disk.')
+                : tr('内存下载上限 400 MB。', '400 MB download limit.'))}
+          </p>
+        )}
         {mode === 'device' ? (
           <>
             <div className="local-engine">
               <div>
-                <strong>Whisper Tiny</strong>
-                <span>{tr('免密钥', 'No key')}</span>
+                <label>
+                  {tr('模型', 'Model')}
+                  <select
+                    value={model}
+                    aria-label={tr('本地模型', 'Local model')}
+                    disabled={!!status}
+                    onChange={(e) => setModel(e.target.value as LocalModel)}
+                  >
+                    <option value="tiny">{tr('Tiny · 快速', 'Tiny · Fast')}</option>
+                    <option value="base">{tr('Base · 精细', 'Base · Detailed')}</option>
+                  </select>
+                </label>
+                <span>{cached === model ? tr('已缓存', 'Cached') : tr('免密钥', 'No key')}</span>
               </div>
               <label>
                 {tr('录音语言', 'Speech')}
@@ -482,17 +543,25 @@ export function ImportDialog({
                   onChange={(e) => setSpoken(e.target.value as typeof spoken)}
                 >
                   <option value="auto">{tr('自动识别', 'Auto-detect')}</option>
-                  <option value="zh">{tr('中文', 'Chinese')}</option>
+                  <option value="zh">{tr('中文 · 简体', 'Chinese · Simplified')}</option>
                   <option value="en">{tr('英语', 'English')}</option>
                 </select>
               </label>
             </div>
             <p className="privacy">
               <LockKeyhole size={16} />
-              {tr(
-                '音视频不上传。首次转写从本站下载约 65 MB 模型和运行文件，浏览器可缓存。逐词时间为估计值，剪辑前建议试听。',
-                'Your media stays on this device. The first run fetches about 65 MB from this site and caches the model when possible. Check cuts by ear as word times are approximate.',
-              )}
+              <span>
+                {tr('素材不上传。', 'Media stays local. ')}
+                {cached === model
+                  ? tr('Whisper 已缓存。', 'Whisper is cached. ')
+                  : tr(
+                      `首次加载 Whisper 约 ${modelMB(model)} MB，将尽量缓存。`,
+                      `Whisper downloads about ${modelMB(model)} MB on first use and caches when possible. `,
+                    )}
+                {model === 'base' &&
+                  tr('Base 较慢，可用于复核错词。', 'Base runs slower and may improve accuracy. ')}
+                {tr('逐词时间为估计值。', 'Word timings are approximate.')}
+              </span>
             </p>
           </>
         ) : mode === 'json' ? (
@@ -539,6 +608,11 @@ export function ImportDialog({
           '原文件与剪辑记录会自动保存到浏览器草稿箱。',
           'This browser saves your original file and edits in Drafts.',
         )}
+        {mode === 'device' &&
+          tr(
+            ' 长转写中断后，用相同模型和语言重新导入原片可接续。',
+            ' Reimport the same file with matching language and model to resume a long job.',
+          )}
       </p>
       {hasEdits && (
         <p className="warning">

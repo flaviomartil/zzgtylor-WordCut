@@ -1,24 +1,26 @@
 import { tokenize, type History, type Patch, type Token, type Word } from './edl'
 import { tr } from './i18n'
+import type { LocalModel } from './localModel'
 
-export type PartialTranscript = { seconds: number; language: 'auto' | 'en' | 'zh' }
+export type PartialTranscript = { seconds: number; language: 'auto' | 'en' | 'zh'; model?: LocalModel }
 
 function invalid() {
   return new Error(tr('试转写进度与原始媒体不匹配。', 'Preview progress does not match the source media.'))
 }
 
-/** Only the source-time boundary and language are persisted. */
+/** v0.4.0 previews have no explicit model. */
 export function readPartial(value: unknown, duration: number): PartialTranscript | undefined {
   if (value === undefined) return
-  const { seconds, language } = (value ?? {}) as PartialTranscript
+  const { seconds, language, model } = (value ?? {}) as PartialTranscript
   if (
     !Number.isFinite(seconds) ||
     seconds <= 0 ||
     seconds >= duration ||
-    !['auto', 'en', 'zh'].includes(language)
+    !['auto', 'en', 'zh'].includes(language) ||
+    (model !== undefined && model !== 'tiny' && model !== 'base')
   )
     throw invalid()
-  return { seconds, language }
+  return { seconds, language, ...(model !== undefined ? { model } : {}) }
 }
 
 /** Never infer silence in unprocessed audio, even when less than 400 ms remains.

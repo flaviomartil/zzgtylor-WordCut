@@ -310,9 +310,10 @@ See https://github.com/zzgtylor/WordCut/blob/main/docs/listening.md for attribut
 Local speech recognition
 ------------------------
 
-@huggingface/transformers 3.8.1 and Xenova/whisper-tiny q8, Apache-2.0
+@huggingface/transformers 3.8.1, Xenova/whisper-tiny q8 and Xenova/whisper-base q8, Apache-2.0
 https://github.com/huggingface/transformers.js/tree/3.8.1
 https://huggingface.co/Xenova/whisper-tiny/tree/5332fcc35e32a33b86612b9a57a89be7906102b1
+https://huggingface.co/Xenova/whisper-base/tree/64da57285918e20ea79ea5c88eed7197933abaa8
 See licenses/Apache-2.0.txt and licenses/whisper-license.txt.
 The static build downloads these pinned model assets. They are served on demand.
 
@@ -336,3 +337,7 @@ https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b
 
 To use a modified build, follow the package README, then run npm ci,
 npm install --no-save /path/to/replacement and npm run build in WordCut.
+
+Simplified Chinese conversion · opencc-js 1.4.2 (MIT)
+See licenses/opencc-js/LICENSE, licenses/opencc-js/THIRD_PARTY_LICENSES.md and
+licenses/opencc-js/Apache-2.0.txt for code and dictionary attributions.

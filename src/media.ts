@@ -1,5 +1,5 @@
 import { PAD, converter } from './resample'
-import type { Input, InputVideoTrack, AudioSampleSink } from 'mediabunny'
+import type { Input, InputAudioTrack, InputVideoTrack, AudioSampleSink } from 'mediabunny'
 import { tr } from './i18n'
 import { fingerprint, type Track } from './project'
 import type { AudioSource } from './source'
@@ -254,7 +254,47 @@ async function videoInfo(video: InputVideoTrack): Promise<NonNullable<Track['vid
   return { width, height, fps: Number.isFinite(fps) && fps > 0 ? fps : 30 }
 }
 
-async function readMedia(file: File, demo: boolean, signal?: AbortSignal) {
+// An untagged VBR file can look like CBR. The metadata estimate then
+// extrapolates from its first bitrate, sometimes losing most of a recording.
+// Index actual frame headers once. The page reader reuses that seek index.
+async function mp3End(
+  input: Input,
+  track: InputAudioTrack,
+  bytes: number,
+  signal?: AbortSignal,
+  progress?: Progress,
+) {
+  const label = tr('核对 MP3 时长 ', 'Checking MP3 duration ')
+  let reported = 0
+  const off = input.source.on('read', ({ end }) => {
+    const n = Math.min(99, Math.floor((end * 100) / bytes))
+    if (n > reported && !signal?.aborted) {
+      reported = n
+      progress?.(label + n + '%')
+    }
+  })
+  try {
+    progress?.(label + '0%')
+    signal?.throwIfAborted()
+    const end = await track.computeDuration()
+    signal?.throwIfAborted()
+    if (!(end > 0 && Number.isFinite(end))) throw errorLength()
+    progress?.(label + '100%')
+    return end
+  } catch {
+    signal?.throwIfAborted()
+    throw new MediaError(
+      tr(
+        '无法确认 MP3 的完整时长。请检查原文件，或转为 WAV 后重试。',
+        'Could not verify the full MP3 duration. Check the original or convert it to WAV and retry.',
+      ),
+    )
+  } finally {
+    off()
+  }
+}
+
+async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progress?: Progress) {
   if (demo && file.size < 2 * MiB && typeof OfflineAudioContext !== 'undefined') {
     const buffer = await decodeSmall(file, 24000, signal)
     return { buffer, audio: { sampleRate: 24000, numberOfChannels: buffer.numberOfChannels } }
@@ -273,9 +313,12 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal) {
     const v = await input.getPrimaryVideoTrack()
     const primary = v ?? audioTrack
     const origin = Math.max(0, await primary.getFirstTimestamp())
+    const mp3 = (await input.getFormat()) === m.MP3
     const end = v
       ? await v.computeDuration()
-      : ((await audioTrack.getDurationFromMetadata()) ?? (await audioTrack.computeDuration()))
+      : mp3
+        ? await mp3End(input, audioTrack, file.size, signal, progress)
+        : ((await audioTrack.getDurationFromMetadata()) ?? (await audioTrack.computeDuration()))
     const duration = end - origin
     if (!(Number.isFinite(duration) && duration > 0 && Number.isSafeInteger(Math.round(duration * 384000))))
       throw errorLength()
@@ -295,7 +338,9 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal) {
     if (small && (!v || !canDecode) && typeof OfflineAudioContext !== 'undefined') {
       try {
         const buffer = await decodeSmall(file, outputRate(sampleRate), signal)
-        return { buffer, audio, video }
+        // A native decoder may report an early end on a malformed MP3.
+        // In that case use the indexed page reader, or fail if unavailable.
+        if (!mp3 || Math.abs(buffer.duration - duration) <= 0.05) return { buffer, audio, video, mp3 }
       } catch {
         signal?.throwIfAborted()
       }
@@ -315,7 +360,7 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal) {
     await buffer.read(0, Math.min(buffer.length, 1))
     signal?.throwIfAborted()
     keepInput = true
-    return { buffer, audio, video }
+    return { buffer, audio, video, mp3 }
   } finally {
     signal?.removeEventListener('abort', abort)
     if (!keepInput) input.dispose()
@@ -328,13 +373,14 @@ export async function makeTrack(
   signal?: AbortSignal,
   onStatus?: Progress,
   cachedHash?: string,
+  deferHash = false,
 ): Promise<Track> {
   signal?.throwIfAborted()
   if (!file.size) throw new Error(tr('文件为空，请重新选择。', 'This file is empty. Choose another file.'))
   onStatus?.(tr('读取媒体信息…', 'Reading media information…'))
   let media: Awaited<ReturnType<typeof readMedia>>
   try {
-    media = await readMedia(file, demo, signal)
+    media = await readMedia(file, demo, signal, onStatus)
   } catch (e) {
     signal?.throwIfAborted()
     if (e instanceof MediaError) throw e
@@ -343,16 +389,23 @@ export async function makeTrack(
   try {
     signal?.throwIfAborted()
     // A cached hash is valid only with the exact immutable Blob from the same local draft.
-    const hash =
-      cachedHash && /^[0-9a-f]{64}$/.test(cachedHash)
-        ? cachedHash
-        : await fingerprint(file, signal, (f) =>
-            onStatus?.(tr('校验原始媒体 ', 'Verifying original media ') + percent(f)),
-          )
+    let hash = cachedHash && /^[0-9a-f]{64}$/.test(cachedHash) ? cachedHash : ''
+    let pendingHash: Promise<string> | undefined
+    if (!hash && deferHash) {
+      // Local recognition can run concurrently. The editor awaits the original
+      // promise before saving, but import may be cancelled before that happens.
+      pendingHash = fingerprint(file, signal)
+      void pendingHash.catch(() => {})
+    } else if (!hash) {
+      hash = await fingerprint(file, signal, (f) =>
+        onStatus?.(tr('校验原始媒体 ', 'Verifying original media ') + percent(f)),
+      )
+    }
     signal?.throwIfAborted()
     return {
       ...media,
       hash,
+      ...(pendingHash ? { pendingHash } : {}),
       file,
       name: file.name,
       duration: media.buffer.duration,

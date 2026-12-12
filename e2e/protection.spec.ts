@@ -1,0 +1,255 @@
+import { test, expect, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+
+const words = [
+  { text: '公开介绍。', speaker: '甲', start: 0, end: 1 },
+  { text: '内部备注。', speaker: '甲', start: 1, end: 2 },
+  { text: '谢谢。', speaker: '甲', start: 2, end: 3 },
+  { text: 'Good', speaker: 'B', start: 4, end: 5 },
+  { text: 'morning.', speaker: 'B', start: 5, end: 9.6 },
+]
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const en = (page: Page) => button(page, 'Import')
+const word = (page: Page, i: number) => page.locator('[data-idx="' + i + '"]')
+const dialog = (page: Page) => page.getByRole('dialog')
+const saved = (page: Page) => expect(page.locator('.draft-btn.saved')).toBeVisible()
+async function open(page: Page, zh = false, buffer = Buffer.from(JSON.stringify(words))) {
+  await page.goto('./')
+  await button(page, zh ? '导入' : 'Import').click()
+  const inputs = dialog(page).locator('input[type=file]')
+  await inputs.first().setInputFiles('public/voice/before.wav')
+  await button(page, zh ? '项目 / JSON' : 'Project / JSON').click()
+  await inputs.last().setInputFiles({ name: 'private.json', mimeType: 'application/json', buffer })
+  await button(page, zh ? '打开项目' : 'Open project').click()
+  await expect(dialog(page)).toHaveCount(0)
+  await saved(page)
+}
+async function cut(page: Page, i = 1) {
+  await word(page, i).click()
+  await page.keyboard.press('Backspace')
+  await expect(page.locator('.token.deleted[data-idx="' + i + '"]')).toBeVisible()
+}
+async function clipboard(page: Page, expected: string, mod = 'Control') {
+  await page.evaluate(() => navigator.clipboard.writeText('unchanged'))
+  await page.keyboard.press(mod + '+c')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected)
+}
+async function quota(page: Page) {
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+      if (this.name === 'edits') throw new DOMException('No space', 'QuotaExceededError')
+      return put.apply(this, args)
+    }
+    Object.assign(window, {
+      releaseQuota: () => {
+        IDBObjectStore.prototype.put = put
+      },
+    })
+  })
+}
+test('clipboard hides deleted text with cuts visible or hidden, including reverse cross-paragraph selection', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await open(page)
+  await cut(page)
+  const clean = '甲: 公开介绍。谢谢。\n\nB: Good morning.'
+  await page.keyboard.press('Control+a')
+  await clipboard(page, clean)
+  for (const i of [1, 3]) {
+    await word(page, i).click()
+    await clipboard(page, 'unchanged')
+    await expect(page.getByText('No retained words to copy')).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('unchanged')
+  }
+  await page.getByRole('switch', { name: 'Show cuts' }).click()
+  await expect(word(page, 1)).toHaveCount(0)
+  await page.keyboard.press('Meta+a')
+  await clipboard(page, clean, 'Meta')
+  const from = await word(page, 5).boundingBox(),
+    to = await word(page, 0).boundingBox()
+  await page.mouse.move(from!.x + 5, from!.y + 6)
+  await page.mouse.down()
+  await page.mouse.move(to!.x + 8, to!.y + 6, { steps: 8 })
+  await page.mouse.up()
+  await clipboard(page, clean)
+  await button(page, 'Undo').click()
+  await page.keyboard.press('Control+a')
+  await clipboard(page, clean.replace('谢谢。', '内部备注。谢谢。'))
+})
+for (const zh of [false, true])
+  test(
+    'quota failure keeps edits and current backup through cancel and retry in ' +
+      (zh ? 'Chinese' : 'English'),
+    async ({ page, context }, info) => {
+      if (zh) await page.addInitScript(() => localStorage.setItem('wordcut:language', 'zh'))
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+      await open(page, zh)
+      await cut(page)
+      await saved(page)
+      await page.keyboard.press('Control+a')
+      await clipboard(
+        page,
+        zh ? '甲　公开介绍。谢谢。\n\nB　Good morning.' : '甲: 公开介绍。谢谢。\n\nB: Good morning.',
+      )
+      await quota(page)
+      await button(page, zh ? '缩短 1 处停顿' : 'Shorten 1 gap').click()
+      const warning = page.locator('.save-failed')
+      await expect(warning).toBeVisible()
+      await button(page, zh ? '草稿箱' : 'Drafts').click()
+      await expect(dialog(page).getByRole('heading')).toHaveText(
+        zh ? '当前修改尚未保存' : 'Unsaved changes',
+      )
+      await page.screenshot({ path: info.outputPath(zh ? 'saving-zh.png' : 'saving-en.png') })
+      await button(page, zh ? '取消切换' : 'Cancel switch').click()
+      await expect(word(page, 1)).toHaveClass(/deleted/)
+      await button(page, zh ? '导入' : 'Import').click()
+      const backup = zh ? '导出 JSON 备份' : 'Back up JSON'
+      await dialog(page).getByRole('button', { name: backup }).click()
+      await expect(dialog(page).locator('.export-tile[aria-pressed=true]')).toContainText('JSON')
+      await button(page, zh ? '取消' : 'Cancel').click()
+      await expect(warning).toBeVisible()
+      await button(page, backup).click()
+      const pending = page.waitForEvent('download')
+      await button(page, zh ? '导出 JSON' : 'Export JSON').click()
+      const data = await readFile(await (await pending).path())
+      const snapshot = JSON.parse(data.toString())
+      expect(snapshot.tokens[1].deleted).toBe(true)
+      expect(snapshot.tokens[3].keep).toBe(0.3)
+      await expect(warning).toBeVisible()
+      await page.evaluate(() => (window as unknown as { releaseQuota: () => void }).releaseQuota())
+      await button(page, zh ? '重试保存' : 'Retry save').click()
+      await saved(page)
+      await page.reload()
+      await expect(word(page, 1)).toHaveClass(/deleted/)
+      await expect(word(page, 3)).toHaveClass(/trimmed/)
+      await open(page, zh, data)
+      await expect(word(page, 1)).toHaveClass(/deleted/)
+      await expect(word(page, 3)).toHaveClass(/trimmed/)
+      await button(page, zh ? '导出' : 'Export').click()
+      const wave = page.waitForEvent('download')
+      await button(page, zh ? '导出 WAV' : 'Export WAV').click()
+      expect((await wave).suggestedFilename()).toBe('before-edited.wav')
+    },
+  )
+test('a stale tab can back up its own changes without overwriting the winning revision', async ({
+  page,
+  context,
+}) => {
+  await open(page)
+  const second = await context.newPage()
+  await second.goto('./')
+  await saved(second)
+  await page.bringToFront()
+  await cut(page, 1)
+  await saved(page)
+  await second.bringToFront()
+  await cut(second, 2)
+  await expect(second.locator('.save-failed')).toContainText('Another tab')
+  await en(second).click()
+  await dialog(second).getByRole('button', { name: 'Back up JSON' }).click()
+  const pending = second.waitForEvent('download')
+  await button(second, 'Export JSON').click()
+  const data = await readFile(await (await pending).path())
+  const back = JSON.parse(data.toString())
+  expect(back.tokens[2].deleted).toBe(true)
+  expect(back.tokens[1].deleted).toBe(false)
+  await page.bringToFront()
+  await page.reload()
+  await expect(word(page, 1)).toHaveClass(/deleted/)
+  await expect(word(page, 2)).not.toHaveClass(/deleted/)
+  await open(page, false, data)
+  await expect(word(page, 2)).toHaveClass(/deleted/)
+  await expect(word(page, 1)).not.toHaveClass(/deleted/)
+})
+test('Base runs locally with a progress indication, then reuses its on-device cache', async ({
+  page,
+}, info) => {
+  const requests: string[] = []
+  page.context().on('request', (r) => {
+    if (r.url().includes('/models/')) requests.push(r.url())
+  })
+  await page.goto('./')
+  await en(page).click()
+  await dialog(page).locator('input[type=file]').first().setInputFiles('public/voice/before.wav')
+  await page.getByLabel('Local model').selectOption('base')
+  await expect(dialog(page)).toContainText('101 MB')
+  await dialog(page).getByRole('checkbox').uncheck()
+  await page.screenshot({ path: info.outputPath('base.png') })
+  await button(page, 'Transcribe locally').click()
+  await expect(dialog(page).getByRole('status')).toContainText(/Whisper Base .*%/)
+  await expect(dialog(page)).toHaveCount(0, { timeout: 100000 })
+  await expect(page.locator('.words').first()).toContainText(/all|after|his|the/i)
+  await saved(page)
+  expect(requests.filter((r) => r.endsWith('onnx'))).toHaveLength(2)
+  expect(requests.every((r) => r.includes('whisper-base/'))).toBe(true)
+  await en(page).click()
+  await page.getByLabel('Local model').selectOption('base')
+  await expect(dialog(page)).toContainText('Cached')
+})
+
+test('cancelling a slow language sample prevents it from replacing a later edit', async ({ page }) => {
+  await page.goto('./')
+  let resume!: () => void
+  const hold = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  await page.route('**/demo.mp3', async (route) => {
+    await hold
+    await route.continue()
+  })
+  const request = page.waitForRequest('**/demo.mp3')
+  await button(page, 'Switch to Chinese').click()
+  await request
+  await expect(dialog(page)).toContainText('正在载入示例')
+  await button(page, '关闭').click()
+  await page.locator('.token', { hasText: 'Well,' }).click()
+  await page.keyboard.press('Backspace')
+  resume()
+  await saved(page)
+  await page.reload()
+  await expect(page.locator('.token.deleted', { hasText: 'Well,' })).toBeVisible()
+})
+
+test('unsupported video codecs are flagged before recognition and at export, XML remains available', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'VideoEncoder', { value: undefined })
+  })
+  await page.goto('./')
+  await en(page).click()
+  const files = dialog(page).locator('input[type=file]')
+  await files.first().setInputFiles('public/examples/before.mp4')
+  await expect(page.locator('.video-estimate')).toContainText('cannot decode')
+  await button(page, 'Project / JSON').click()
+  await files.last().setInputFiles('public/examples/words.json')
+  await button(page, 'Open project').click()
+  await saved(page)
+  await button(page, 'Export').click()
+  await expect(dialog(page)).toContainText('cannot decode')
+  await expect(button(page, 'Export MP4')).toBeDisabled()
+  await dialog(page)
+    .getByRole('button', { name: /^FCPXML/ })
+    .click()
+  await expect(button(page, 'Export FCPXML')).toBeEnabled()
+})
+
+test('failing to load the optional Simplified Chinese dictionary keeps the recognized words', async ({
+  page,
+}) => {
+  await page.route('**/t2cn-*.js', (route) => route.abort())
+  await page.goto('./')
+  await en(page).click()
+  await dialog(page).locator('input[type=file]').first().setInputFiles('public/demo.mp3')
+  await page.getByLabel('Speech').selectOption('zh')
+  await dialog(page).getByRole('checkbox').uncheck()
+  await button(page, 'Try 60 s').click()
+  await expect(page.locator('.toast')).toContainText('original transcript was kept', { timeout: 120000 })
+  await saved(page)
+  await expect(page.locator('.words').first()).toContainText(/\p{Script=Han}/u)
+  await page.reload()
+  await expect(button(page, 'Continue transcription')).toBeVisible()
+})

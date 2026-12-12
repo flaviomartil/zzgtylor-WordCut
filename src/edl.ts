@@ -21,6 +21,23 @@ export const PRE_ROLL = 0.03
 export const TAIL_LIMIT = 120
 const epsilon = 1e-7
 
+/** A time span without word labels may still contain speech. Always use the
+ * original span to decide if the user needs to check it, including old drafts. */
+export function needsGapReview(t: Token) {
+  return t.kind === 'pause' && t.end - t.start > 5 + epsilon
+}
+
+export function gapStatus(t: Token, threshold: number, keep: number) {
+  if (
+    t.kind !== 'pause' ||
+    t.deleted ||
+    t.protected ||
+    !(keep > 0 && (t.keep ?? t.end - t.start) > Math.max(threshold, keep) + epsilon)
+  )
+    return 'skip'
+  return needsGapReview(t) ? 'review' : 'ready'
+}
+
 /** Preserve word offsets. Only an overlap is clamped to the preceding word's end. */
 export function tokenize(words: readonly Word[], duration: number): Token[] {
   if (!(duration > 0 && Number.isFinite(duration)))
@@ -175,7 +192,9 @@ export function buildPlan(tokens: readonly Token[], duration: number, original =
         if (!Number.isFinite(token.keep) || token.keep <= 0 || token.keep >= span) continue
         // Split the retained room tone around an internal cut. On the outside
         // of the recording, retain the part immediately adjoining speech.
-        const left = i === 0 ? 0 : i === tokens.length - 1 ? token.keep : token.keep / 2
+        // A recovered untranscribed tail may follow a former end gap.
+        const left =
+          i === 0 ? 0 : i === tokens.length - 1 || tokens[i + 1]?.protected ? token.keep : token.keep / 2
         cut(token.start + left, token.end - (token.keep - left))
       }
     }
@@ -231,11 +250,11 @@ export type Patch =
   | { type: 'rename'; indices: number[]; from: string; to: string }
 export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[] }
 export type Edit =
-  | RoughCut
+  | (RoughCut & { threshold?: number; confirmedGaps?: number[] })
   | { type: 'reset'; tokens: Token[] }
   | { type: 'complete'; history: History }
   | { type: 'toggle'; indices: number[] }
-  | { type: 'shorten'; indices: number[]; keep: number }
+  | { type: 'shorten'; indices: number[]; keep: number; threshold?: number }
   | { type: 'rename'; from: string; to: string }
   | { type: 'undo' }
   | { type: 'redo' }
@@ -262,17 +281,17 @@ function patchFor(
   if (action.type === 'rough') {
     const { keep } = action
     if (!Number.isFinite(keep) || keep <= 0) return null
+    // Recheck the actual source even if a stale suggestion described a long
+    // gap as a word. Explicit approvals allow shortening, never full deletion.
+    if (selected.some((i) => needsGapReview(tokens[i]))) return null
+    const confirmed = new Set(action.confirmedGaps)
     const indices = selected.filter((i) => !tokens[i].deleted && tokens[i].keep === undefined)
     const removed = new Set(indices)
     const gaps = [...new Set(action.gaps)].filter((i) => {
       const t = tokens[i]
-      return (
-        t?.kind === 'pause' &&
-        !t.deleted &&
-        !t.protected &&
-        !removed.has(i) &&
-        keep + epsilon < (t.keep ?? t.end - t.start)
-      )
+      if (!t || removed.has(i)) return false
+      const status = gapStatus(t, action.threshold ?? 0, keep)
+      return status === 'ready' || (status === 'review' && confirmed.has(i))
     })
     if (!indices.length && !gaps.length) return null
     // Never accept a stale or malformed proposal that removes every remaining word.
@@ -285,11 +304,8 @@ function patchFor(
     if (!Number.isFinite(keep) || keep < 0) return null
     const indices = selected.filter((i) => {
       const t = tokens[i]
-      return (
-        t.kind === 'pause' &&
-        !t.deleted &&
-        (keep === 0 ? t.keep != null : keep + epsilon < (t.keep ?? t.end - t.start))
-      )
+      if (keep === 0) return t.kind === 'pause' && !t.deleted && t.keep != null
+      return gapStatus(t, action.threshold ?? 0, keep) === 'ready'
     })
     return indices.length
       ? { type: 'shorten', indices, keep, prior: indices.map((i) => tokens[i].keep ?? null) }

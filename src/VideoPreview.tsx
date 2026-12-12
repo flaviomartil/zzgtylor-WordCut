@@ -1,0 +1,137 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronUp, Film, LoaderCircle, VideoOff } from 'lucide-react'
+import { fmt, type Plan } from './edl'
+import { tr } from './i18n'
+import type { Track } from './project'
+import { followAudio, previewCue, type PreviewClock } from './videoSync'
+import './videoPreview.css'
+
+type Props = {
+  track: Track
+  plan: Plan
+  p: PreviewClock
+  compact?: boolean
+}
+
+function Picture({
+  file,
+  cue,
+  p,
+}: {
+  file: File
+  cue: NonNullable<ReturnType<typeof previewCue>>
+  p: PreviewClock
+}) {
+  const element = useRef<HTMLVideoElement>(null)
+  const sync = useRef<ReturnType<typeof followAudio> | null>(null)
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  useLayoutEffect(() => {
+    const video = element.current!
+    const url = URL.createObjectURL(file)
+    const connection = followAudio(video)
+    sync.current = connection
+    // The Web Audio player already supplies the clip's edited soundtrack.
+    video.muted = true
+    video.volume = 0
+    video.src = url
+    return () => {
+      sync.current = null
+      connection.pause()
+      video.removeAttribute('src')
+      video.load()
+      URL.revokeObjectURL(url)
+    }
+  }, [file])
+  useLayoutEffect(() => {
+    if (status === 'ready') sync.current?.update(cue, p.playing, p.rate)
+    else sync.current?.pause()
+  }, [status, cue.target, cue.clip, p.playing, p.rate])
+
+  return (
+    <>
+      <video
+        ref={element}
+        aria-label={tr('视频画面', 'Video picture')}
+        preload="auto"
+        muted
+        playsInline
+        disablePictureInPicture
+        disableRemotePlayback
+        hidden={status !== 'ready'}
+        onLoadedMetadata={(e) => setStatus(e.currentTarget.videoWidth ? 'ready' : 'error')}
+        onError={() => setStatus('error')}
+      />
+      {status === 'loading' && <LoaderCircle className="spin" size={19} aria-hidden />}
+      {status === 'error' && (
+        <span role="status">
+          <VideoOff size={20} />
+          {tr(
+            '此浏览器无法预览画面，仍可剪辑音轨。',
+            'This browser cannot preview the picture. You can still edit the audio.',
+          )}
+        </span>
+      )}
+    </>
+  )
+}
+
+export function VideoPreview({ track, plan, p, compact = false }: Props) {
+  const [hidden, setHidden] = useState(false)
+  if (!track.video) return null
+  const label = tr('画面预览', 'Video preview')
+  const action = hidden
+    ? tr('显示画面预览', 'Show video preview')
+    : tr('收起画面预览', 'Hide video preview')
+  const cue = previewCue(plan, p.source)
+  return (
+    <section
+      className={'video-preview' + (hidden ? ' collapsed' : '') + (compact ? ' compact' : '')}
+      aria-label={label}
+    >
+      <div className="vp-title">
+        <h3>
+          <Film size={16} />
+          {label}
+        </h3>
+        <button
+          type="button"
+          title={action}
+          aria-label={action}
+          aria-expanded={!hidden}
+          onClick={() => setHidden(!hidden)}
+        >
+          {hidden ? (
+            <Film size={17} />
+          ) : (
+            <>
+              <ChevronLeft size={18} />
+              <ChevronUp size={18} />
+            </>
+          )}
+        </button>
+      </div>
+      {!hidden && (
+        <>
+          <div className="vp-picture">
+            {cue ? (
+              <Picture file={track.file} cue={cue} p={p} />
+            ) : (
+              <span>{tr('没有保留画面', 'No footage retained')}</span>
+            )}
+          </div>
+          <div className="vp-meta">
+            <span>
+              {track.video.width} × {track.video.height}
+            </span>
+            {cue && (
+              <time>
+                {tr('原片 ', 'Source ')}
+                {fmt(cue.target, true)}
+              </time>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}

@@ -150,3 +150,35 @@
     margin-top: 12px;
   }
 }
+.video-estimate {
+  margin: -5px 0 12px;
+  background: #eff8f4;
+  color: #256655;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.81rem;
+  line-height: 1.5;
+}
+.video-estimate.caution {
+  background: #fff5dc;
+  color: #925210;
+}
+.import-dialog .progress {
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.import-dialog .progress .btn {
+  flex: none;
+}
+@media (max-height: 800px) {
+  .import-dialog .drop {
+    height: 90px;
+    margin-bottom: 13px;
+  }
+  .import-dialog .tabs {
+    margin-bottom: 12px;
+  }
+  .import-dialog .dialog-inside {
+    padding-block: 18px;
+  }
+}

@@ -1,6 +1,6 @@
 {
   "name": "wordcut-studio",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Edit podcasts and talking-head videos by editing their transcripts.",
   "type": "module",
   "private": true,
@@ -24,6 +24,7 @@
     "@tanstack/react-virtual": "^3.14.34",
     "lucide-react": "^0.563.0",
     "mediabunny": "^1.66.7",
+    "opencc-js": "1.4.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

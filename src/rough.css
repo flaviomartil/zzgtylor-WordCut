@@ -377,3 +377,22 @@ dialog.rough-dialog {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+/* Keep both actions within the previous one-row gap control. */
+.split-gaps {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 6px;
+}
+.split-gaps .batch {
+  font-size: 0.79rem;
+  padding-inline: 2px;
+  line-height: 1.12;
+}
+.split-gaps .check-gaps {
+  color: #82500e;
+  background: #fff5db;
+}
+.split-gaps .check-gaps:hover:enabled {
+  background: #ffedbc;
+}
