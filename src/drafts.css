@@ -1,0 +1,90 @@
+.draft-copy,
+.draft-foot,
+.draft-delete,
+.draft-empty,
+.draft-busy {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.draft-foot {
+  margin-top: 16px;
+  font-size: 0.8125rem;
+}
+.draft-list {
+  max-height: 48dvh;
+  overflow-y: auto;
+  margin-top: 15px;
+}
+.draft-entry {
+  border-top: 1px solid var(--line);
+}
+.draft-row,
+.draft-current,
+.draft-busy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.draft-row {
+  padding: 12px 2px;
+}
+.draft-row > svg,
+.draft-current,
+.draft-busy {
+  color: var(--purple);
+}
+.draft-open {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.draft-open:hover:enabled strong {
+  color: var(--violet);
+}
+.draft-open strong,
+.draft-open small {
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draft-open strong {
+  font-size: 0.9375rem;
+  font-weight: 570;
+}
+.draft-current {
+  font-size: 0.8125rem;
+  gap: 4px;
+}
+.draft-delete {
+  padding: 12px;
+  background: #fff4f2;
+  color: #8e312b;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.draft-delete > div {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+.draft-delete .btn {
+  height: 32px;
+  font-size: 0.82rem;
+}
+.draft-delete .btn:last-child {
+  background: #b63630;
+  border-color: transparent;
+  color: white;
+}
+.draft-empty {
+  text-align: center;
+  padding: 26px 0 12px;
+}
+.draft-busy {
+  padding-top: 14px;
+}

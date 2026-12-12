@@ -1,0 +1,344 @@
+import { tr } from './i18n'
+
+export interface Word {
+  text: string
+  start: number
+  end: number
+  speaker: string
+}
+export interface Token extends Word {
+  kind: 'word' | 'pause'
+  deleted: boolean
+  /** Seconds left in a shortened gap. Original timestamps are never rewritten. */
+  keep?: number
+  /** A long, untranscribed tail is source material of unknown content. */
+  protected?: boolean
+}
+export type Range = { start: number; end: number }
+export type Clip = Range & { offset: number }
+export const MIN_PAUSE = 0.4
+export const PRE_ROLL = 0.03
+export const TAIL_LIMIT = 120
+const epsilon = 1e-7
+
+/** Preserve word offsets. Only an overlap is clamped to the preceding word's end. */
+export function tokenize(words: readonly Word[], duration: number): Token[] {
+  if (!(duration > 0 && Number.isFinite(duration)))
+    throw new Error(tr('音频时长无效。', 'Invalid recording duration.'))
+  const out: Token[] = []
+  let prevEnd = 0
+  for (const word of words) {
+    if (
+      typeof word?.text !== 'string' ||
+      !Number.isFinite(word.start) ||
+      !Number.isFinite(word.end) ||
+      word.start < 0 ||
+      word.end < word.start
+    )
+      throw new Error(
+        tr(
+          '请检查逐词时间戳，起止时间必须为非负秒数。',
+          'Check the word timestamps. Start and end times must be nonnegative seconds.',
+        ),
+      )
+    const start = Math.max(prevEnd, word.start),
+      end = Math.min(duration, word.end)
+    const text = word.text.trim()
+    if (!text) continue
+    if (end <= start) {
+      if (out.length && /^\p{P}+$/u.test(text)) out[out.length - 1].text += text
+      continue
+    }
+    const speaker =
+      typeof word.speaker === 'string' && word.speaker.trim()
+        ? word.speaker.trim()
+        : tr('说话人 1', 'Speaker 1')
+    if (start - prevEnd > MIN_PAUSE + epsilon) {
+      out.push({
+        kind: 'pause',
+        text: '',
+        speaker: out.at(-1)?.speaker ?? speaker,
+        start: prevEnd,
+        end: start,
+        deleted: false,
+      })
+    }
+    out.push({ text, start, end, speaker, kind: 'word', deleted: false })
+    prevEnd = end
+  }
+  if (!out.length)
+    throw new Error(
+      tr(
+        '没有与音频匹配的逐词时间戳。请确认录音包含清晰的人声。',
+        'No word timestamps match this recording. Check that it contains clear speech.',
+      ),
+    )
+  if (duration - prevEnd > MIN_PAUSE + epsilon)
+    out.push({
+      kind: 'pause',
+      text: '',
+      start: prevEnd,
+      end: duration,
+      ...(duration - prevEnd > TAIL_LIMIT + epsilon ? { protected: true } : {}),
+      speaker: out.at(-1)!.speaker,
+      deleted: false,
+    })
+  return out
+}
+
+export interface Paragraph {
+  speaker: string
+  start: number
+  first: number
+  last: number
+  speakerIndex: number
+}
+export function paragraphs(tokens: readonly Token[]): Paragraph[] {
+  const rows: Paragraph[] = []
+  const speakers = new Map<string, number>()
+  let chars = 0
+  tokens.forEach((t, i) => {
+    const prev = rows.at(-1)
+    const lastText = tokens[i - 1]?.kind === 'pause' ? tokens[i - 2]?.text : tokens[i - 1]?.text
+    if (
+      !prev ||
+      t.speaker !== prev.speaker ||
+      (t.kind === 'word' &&
+        (chars >= 120 ||
+          (chars >= 52 && (/[。！？.!?]$/.test(lastText || '') || tokens[i - 1].kind === 'pause'))))
+    ) {
+      if (!speakers.has(t.speaker)) speakers.set(t.speaker, speakers.size)
+      rows.push({
+        speaker: t.speaker,
+        start: t.start,
+        first: i,
+        last: i,
+        speakerIndex: speakers.get(t.speaker)!,
+      })
+      chars = 0
+    } else prev.last = i
+    chars += t.text.length
+  })
+  return rows
+}
+
+export function needsSpace(left: string, right: string) {
+  return /[\p{Script=Latin}\d.!?,;:\u201d]$/u.test(left) && /^[\p{Script=Latin}\d]/u.test(right)
+}
+
+export function transcript(tokens: readonly Token[]) {
+  return paragraphs(tokens)
+    .map((row) => {
+      const body = tokens.slice(row.first, row.last + 1).reduce((s, t) => {
+        if (t.deleted || t.kind !== 'word') return s
+        return s + (needsSpace(s, t.text) ? ' ' : '') + t.text
+      }, '')
+      return body ? row.speaker + tr('　', ': ') + body : ''
+    })
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/**
+ * Source time and edit time share one set of nominal, non-overlapping clips.
+ * Audio crossfades borrow handles across each cut without shifting these times.
+ */
+export function buildPlan(tokens: readonly Token[], duration: number, original = false) {
+  const cuts: Range[] = [],
+    clips: Clip[] = []
+  let previousSpeechEnd = 0
+  function cut(start: number, end: number) {
+    if (end - start <= epsilon) return
+    const previous = cuts.at(-1)
+    if (previous && start <= previous.end + epsilon) previous.end = Math.max(previous.end, end)
+    else cuts.push({ start, end })
+  }
+  if (!original)
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (token.kind === 'word') previousSpeechEnd = token.end
+      if (token.protected) continue
+      if (token.deleted) {
+        const next = tokens[i + 1]
+        const start = i === 0 ? 0 : token.start
+        let end = next?.start ?? duration
+        // Leave a consonant/breath pad only where unlabelled audio exists.
+        // The end of a removed word is the lower bound, even if timestamps touch.
+        if (next?.kind === 'word' && !next.deleted) {
+          end = Math.max(previousSpeechEnd, end - PRE_ROLL)
+        }
+        cut(start, end)
+      } else if (token.kind === 'pause' && token.keep !== undefined) {
+        const span = token.end - token.start
+        if (!Number.isFinite(token.keep) || token.keep <= 0 || token.keep >= span) continue
+        // Split the retained room tone around an internal cut. On the outside
+        // of the recording, retain the part immediately adjoining speech.
+        const left = i === 0 ? 0 : i === tokens.length - 1 ? token.keep : token.keep / 2
+        cut(token.start + left, token.end - (token.keep - left))
+      }
+    }
+  let total = 0,
+    cursor = 0
+  function keepUntil(end: number) {
+    if (end <= cursor) return
+    clips.push({ start: cursor, end, offset: total })
+    total += end - cursor
+  }
+  for (const gap of cuts) {
+    keepUntil(gap.start)
+    cursor = gap.end
+  }
+  keepUntil(duration)
+  return { clips, cuts, total }
+}
+export type Plan = ReturnType<typeof buildPlan>
+export function lastBefore<T>(list: readonly T[], predicate: (item: T) => boolean) {
+  let lo = 0,
+    hi = list.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (predicate(list[mid])) lo = mid + 1
+    else hi = mid
+  }
+  return lo - 1
+}
+export function sourceAt(plan: Plan, pos: number) {
+  const c =
+    plan.clips[
+      Math.max(
+        0,
+        lastBefore(plan.clips, (c) => c.offset <= pos),
+      )
+    ]
+  return c ? Math.min(c.end, c.start + Math.max(0, pos - c.offset)) : 0
+}
+export function editedAt(plan: Plan, source: number) {
+  const c = plan.clips[lastBefore(plan.clips, (c) => c.start <= source)]
+  return c ? c.offset + (Math.min(source, c.end) - c.start) : 0
+}
+
+// Each patch stores just the fields that changed. Renaming by recorded
+// indices makes undo unambiguous even when two speakers share a display name.
+export type Patch =
+  | { type: 'toggle'; indices: number[] }
+  | { type: 'shorten'; indices: number[]; keep: number; prior: (number | null)[] }
+  | { type: 'rename'; indices: number[]; from: string; to: string }
+export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[] }
+export type Edit =
+  | { type: 'reset'; tokens: Token[] }
+  | { type: 'toggle'; indices: number[] }
+  | { type: 'shorten'; indices: number[]; keep: number }
+  | { type: 'rename'; from: string; to: string }
+  | { type: 'undo' }
+  | { type: 'redo' }
+
+export function initial(tokens: Token[]): History {
+  return { tokens, undo: [], redo: [] }
+}
+
+function patchFor(
+  tokens: Token[],
+  action: Exclude<Edit, { type: 'reset' | 'undo' | 'redo' }>,
+): Patch | null {
+  if (action.type === 'rename') {
+    const from = action.from,
+      to = action.to.trim()
+    if (!to || to === from) return null
+    const indices: number[] = []
+    tokens.forEach((token, i) => {
+      if (token.speaker === from) indices.push(i)
+    })
+    return indices.length ? { type: 'rename', indices, from, to } : null
+  }
+  const selected = Array.from(new Set(action.indices)).filter((i) => tokens[i] && !tokens[i].protected)
+  if (action.type === 'shorten') {
+    const keep = action.keep
+    if (!Number.isFinite(keep) || keep < 0) return null
+    const indices = selected.filter((i) => {
+      const t = tokens[i]
+      return (
+        t.kind === 'pause' &&
+        !t.deleted &&
+        (keep === 0 ? t.keep != null : keep + epsilon < (t.keep ?? t.end - t.start))
+      )
+    })
+    return indices.length
+      ? { type: 'shorten', indices, keep, prior: indices.map((i) => tokens[i].keep ?? null) }
+      : null
+  }
+  const remove = selected.some((i) => !tokens[i].deleted)
+  const indices = selected.filter((i) => tokens[i].deleted !== remove)
+  return indices.length ? { type: 'toggle', indices } : null
+}
+
+export function edit(h: History, action: Edit): History {
+  if (action.type === 'reset') return initial(action.tokens)
+  const backwards = action.type === 'undo'
+  let { undo, redo } = h
+  let patch: Patch
+  if (backwards) {
+    if (!undo.length) return h
+    patch = undo.at(-1)!
+    undo = undo.slice(0, -1)
+    redo = [...redo, patch]
+  } else if (action.type === 'redo') {
+    if (!redo.length) return h
+    patch = redo.at(-1)!
+    redo = redo.slice(0, -1)
+    undo = [...undo, patch]
+  } else {
+    const next = patchFor(h.tokens, action)
+    if (!next) return h
+    patch = next
+    undo = [...undo.slice(-99), patch]
+    redo = []
+  }
+  const tokens = h.tokens.slice()
+  patch.indices.forEach((i, j) => {
+    const t = tokens[i]
+    if (!t) return
+    if (patch.type === 'rename') {
+      tokens[i] = { ...t, speaker: backwards ? patch.from : patch.to }
+    } else if (!t.protected) {
+      if (patch.type === 'toggle') tokens[i] = { ...t, deleted: !t.deleted }
+      else {
+        const keep = backwards ? patch.prior[j] : patch.keep
+        tokens[i] = { ...t }
+        if (!keep) delete tokens[i].keep
+        else tokens[i].keep = keep
+      }
+    }
+  })
+  return { tokens, undo, redo }
+}
+
+export const fmt = (seconds: number, tenth = false) => {
+  const s = Math.max(0, Math.floor(seconds * (tenth ? 10 : 1) + epsilon))
+  const t = tenth ? Math.floor(s / 10) : s
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    (t >= 3600 ? pad(Math.floor(t / 3600)) + ':' : '') +
+    pad(Math.floor(t / 60) % 60) +
+    ':' +
+    pad(t % 60) +
+    (tenth ? '.' + (s % 10) : '')
+  )
+}
+export const fillerKey = (t: Token) => t.text.replace(/[\s\p{P}]/gu, '').toLowerCase()
+export const defaultFillers = ['呃', '额', '嗯', '唔', 'um', 'uh']
+export const fillerWords = [
+  '嗯',
+  '呃',
+  '啊',
+  '那个',
+  '就是',
+  '然后',
+  '额',
+  '呐',
+  '唔',
+  'uh',
+  'um',
+  'erm',
+  'uhh',
+  'umm',
+]

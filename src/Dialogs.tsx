@@ -1,0 +1,499 @@
+import { useState, useEffect, useRef } from 'react'
+import {
+  Upload,
+  Music2,
+  FileJson,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LockKeyhole,
+  CircleAlert,
+  ChevronRight,
+  ExternalLink,
+  Headphones,
+  LoaderCircle,
+} from 'lucide-react'
+import { type Track, openDocument } from './project'
+import { type Token, type History, tokenize } from './edl'
+import { tr, language, type Language } from './i18n'
+import { Modal } from './Modal'
+import demoWords from './demo.json'
+import demoEnglish from './demo-en.json'
+export type Project = {
+  track: Track
+  tokens: Token[]
+  history?: History
+  draftId?: string
+  unsaved?: boolean
+}
+export type DialogName =
+  'import' | 'export' | 'key' | 'rename' | 'help' | 'speaker' | 'drafts' | 'retakes' | 'notes' | 'tail'
+const KEY = 'wordcut:gemini-key'
+export const readKey = () => {
+  try {
+    return localStorage.getItem(KEY) || ''
+  } catch {
+    return ''
+  }
+}
+export function storeKey(value: string) {
+  try {
+    if (value) localStorage.setItem(KEY, value.trim())
+    else localStorage.removeItem(KEY)
+  } catch {
+    throw new Error(
+      tr(
+        '无法访问本地存储，请在浏览器中允许此站点保存数据。',
+        'Local storage is unavailable. Allow this site to save data in your browser.',
+      ),
+    )
+  }
+}
+export const message = (e: unknown) =>
+  e instanceof SyntaxError
+    ? tr('JSON 格式有误，请检查文件内容。', 'Invalid JSON. Please check your file.')
+    : e instanceof Error
+      ? e.message
+      : tr('操作失败，请重试。', 'Something went wrong. Please try again.')
+export function ErrorNote({ error }: { error: string }) {
+  return error ? (
+    <p className="error" role="alert">
+      <CircleAlert size={17} />
+      {error}
+    </p>
+  ) : null
+}
+export function KeyInput({ value, change }: { value: string; change: (v: string) => void }) {
+  const [reveal, setReveal] = useState(false)
+  return (
+    <div>
+      <div className="key-label">
+        <label htmlFor="key">Google AI Studio API Key</label>
+        <a className="link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+          {tr('获取密钥', 'Get a key')} <ExternalLink size={13} />
+        </a>
+      </div>
+      <div className="key-input">
+        <KeyRound size={17} />
+        <input
+          id="key"
+          type={reveal ? 'text' : 'password'}
+          value={value}
+          onChange={(e) => change(e.target.value)}
+          placeholder={tr('粘贴你的 API Key', 'Paste your API key')}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button
+          type="button"
+          aria-label={reveal ? tr('隐藏密钥', 'Hide API key') : tr('显示密钥', 'Show API key')}
+          className="icon"
+          onClick={() => setReveal(!reveal)}
+        >
+          {reveal ? <EyeOff /> : <Eye />}
+        </button>
+      </div>
+    </div>
+  )
+}
+export function KeyDialog({ close, saved }: { close: () => void; saved: () => void }) {
+  const [key, setKey] = useState(readKey)
+  const [error, setError] = useState('')
+  function save(value: string) {
+    try {
+      storeKey(value)
+      saved()
+    } catch (e) {
+      setError(message(e))
+    }
+  }
+  return (
+    <Modal title={tr('API 密钥', 'API key')} close={close}>
+      <KeyInput value={key} change={setKey} />
+      <p className="privacy">
+        <LockKeyhole size={16} />
+        {tr(
+          '密钥保存在此浏览器的 localStorage 中，只在你使用 Google 转写和 AI 功能时发送给 Google。请在可信设备和站点上使用。',
+          'Your key stays in this browser’s localStorage and is sent to Google when you use transcription or AI tools. Only save keys on devices and sites you trust.',
+        )}
+      </p>
+      <ErrorNote error={error} />
+      <div className="actions">
+        {readKey() && (
+          <button className="danger" onClick={() => save('')}>
+            {tr('清除密钥', 'Remove key')}
+          </button>
+        )}
+        <button className="btn" onClick={close}>
+          {tr('取消', 'Cancel')}
+        </button>
+        <button className="btn primary" disabled={!key.trim()} onClick={() => save(key)}>
+          {tr('保存密钥', 'Save key')}
+        </button>
+      </div>
+    </Modal>
+  )
+}
+export function Rename({
+  name,
+  close,
+  save,
+  speaker = false,
+  others = [],
+}: {
+  name: string
+  close: () => void
+  save: (v: string) => void
+  speaker?: boolean
+  others?: string[]
+}) {
+  const [value, setValue] = useState(name)
+  const clash = speaker && name !== value.trim() && others.includes(value.trim())
+  return (
+    <Modal
+      title={speaker ? tr('修改说话人', 'Rename speaker') : tr('重命名项目', 'Rename project')}
+      close={close}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (value.trim() && !clash) save(value.trim())
+        }}
+      >
+        <input
+          className="name-field"
+          autoFocus
+          aria-label={speaker ? tr('说话人名称', 'Speaker name') : tr('项目名称', 'Project name')}
+          onFocus={(e) => e.target.select()}
+          maxLength={speaker ? 48 : 120}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        {speaker && (
+          <p className="privacy">
+            {tr(
+              '所有相同说话人的段落、净稿和字幕将同步更新。',
+              'This changes all of their paragraphs, captions and transcript exports.',
+            )}
+          </p>
+        )}
+        {clash && <ErrorNote error={tr('已有同名说话人，请换个名称。', 'This name is already in use.')} />}
+        <div className="actions">
+          <button className="btn" type="button" onClick={close}>
+            {tr('取消', 'Cancel')}
+          </button>
+          <button className="btn primary" disabled={!value.trim() || clash}>
+            {tr('保存', 'Save')}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+export function Help({ close }: { close: () => void }) {
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
+  const shortcuts = [
+    [tr('播放 / 暂停', 'Play / pause'), 'Space'],
+    [tr('删除 / 恢复选区', 'Cut / restore'), 'Backspace'],
+    [tr('撤销', 'Undo'), mod + ' + Z'],
+    [tr('重做', 'Redo'), mod + ' + Shift + Z'],
+    [tr('查找文稿', 'Find text'), mod + ' + F'],
+    [tr('全选文稿', 'Select all'), mod + ' + A'],
+    [tr('扩展选区', 'Extend selection'), 'Shift + ← / →'],
+    [tr('后退 / 前进 5 秒', 'Skip 5 seconds'), '← / →'],
+    [tr('清除选区', 'Clear selection'), 'Esc'],
+  ]
+  return (
+    <Modal title={tr('操作与快捷键', 'Keyboard shortcuts')} close={close}>
+      <p className="lede">
+        {tr(
+          '点词或时间戳定位。拖选文字和停顿，按退格键剪去或恢复。点说话人姓名可改名。下方波形对应原始音轨。',
+          'Click a word or a timestamp to seek. Drag across words and pauses, then press Backspace to cut or restore. Click a speaker to rename them. The waveform follows source time.',
+        )}
+      </p>
+      <div className="shortcuts">
+        {shortcuts.map(([t, k]) => (
+          <div key={t}>
+            {t}
+            <kbd>{k}</kbd>
+          </div>
+        ))}
+      </div>
+      <div className="help-footer">
+        <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
+          {tr('开源许可', 'Licenses')}
+        </a>
+        <span>WordCut · v0.2.1</span>
+      </div>
+    </Modal>
+  )
+}
+export async function loadDemo(lang: Language = language(), signal?: AbortSignal): Promise<Project> {
+  const name = lang === 'en' ? 'demo-en.mp3' : 'demo.mp3'
+  const [{ makeTrack }, res] = await Promise.all([import('./media'), fetch('./' + name, { signal })])
+  if (!res.ok) throw new Error(tr('示例音频加载失败。', 'Could not load sample audio.'))
+  const track = await makeTrack(new File([await res.blob()], name, { type: 'audio/mpeg' }), true, signal)
+  track.demoLang = lang
+  track.title = lang === 'en' ? 'City Walks · Two Stops Early' : '城市漫游 · 下班后的两站路'
+  return { track, tokens: tokenize(lang === 'en' ? demoEnglish : demoWords, track.duration) }
+}
+export function saveAs(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const el = document.createElement('a')
+  el.href = url
+  el.download = name
+  document.body.append(el)
+  el.click()
+  el.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+export const safeName = (s: string) => s.replace(/[\\/:*?"<>|]/g, '-').slice(0, 120) || 'WordCut'
+const isJson = (f: File) => /\.json$/i.test(f.name)
+export function ImportDialog({
+  close,
+  files,
+  load,
+  hasEdits,
+  current,
+}: {
+  close: () => void
+  files: File[]
+  load: (p: Project, notice?: string) => void
+  hasEdits: boolean
+  current?: Track
+}) {
+  const [media, setMedia] = useState<File | undefined>(files.find((f) => !isJson(f)))
+  const [data, setData] = useState<File | undefined>(files.find(isJson))
+  const [local, setLocal] = useState(!!data)
+  const [key, setKey] = useState(readKey)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+  const [over, setOver] = useState(false)
+  const ab = useRef<AbortController | null>(null)
+  const sound = useRef<HTMLInputElement>(null),
+    json = useRef<HTMLInputElement>(null)
+  useEffect(() => () => ab.current?.abort(), [])
+  function accept(list: File[]) {
+    if (ab.current) return
+    setError('')
+    const audio = list.find((f) => !isJson(f)),
+      doc = list.find(isJson)
+    if (audio) setMedia(audio)
+    if (doc) {
+      setData(doc)
+      setLocal(true)
+    }
+  }
+  function cancel() {
+    ab.current?.abort()
+    ab.current = null
+    setStatus('')
+  }
+  async function start(demo?: Language) {
+    if (ab.current) return
+    const controller = (ab.current = new AbortController()),
+      signal = controller.signal
+    let track: Track | undefined
+    let used = false
+    const progress = (s: string) => {
+      if (!signal.aborted) setStatus(s)
+    }
+    const warnings: string[] = []
+    function commit(p: Project) {
+      signal.throwIfAborted()
+      used = true
+      load(p, warnings.join(' '))
+    }
+    try {
+      setError('')
+      progress(tr('正在读取媒体…', 'Reading media…'))
+      if (demo) {
+        const proj = await loadDemo(demo, signal)
+        track = proj.track
+        commit(proj)
+        return
+      }
+      const { makeTrack, transcriptionAudio } = await import('./media')
+      signal.throwIfAborted()
+      if (local && data) {
+        const doc = JSON.parse(await data.text())
+        if (media) track = await makeTrack(media, false, signal, progress)
+        else if (current && (doc?.audio?.sha256 === current.hash || Array.isArray(doc))) track = current
+        else if (['demo.mp3', 'demo-en.mp3'].includes(doc?.audio?.name))
+          track = (await loadDemo(doc.audio.name === 'demo-en.mp3' ? 'en' : 'zh', signal)).track
+        if (!track)
+          throw new Error(
+            tr(
+              '请同时选择匹配的原始音频或视频。',
+              'Choose the matching source audio or video along with this project.',
+            ),
+          )
+        const opened = openDocument(doc, track)
+        commit({ track: { ...track, title: opened.title }, tokens: opened.tokens, unsaved: true })
+      } else if (media && key.trim() && !local) {
+        storeKey(key)
+        track = await makeTrack(media, false, signal, progress)
+        const file = await transcriptionAudio(track, signal, progress)
+        signal.throwIfAborted()
+        const { transcribe } = await import('./gemini')
+        const words = await transcribe(file, key, progress, signal, track.duration, (s) => warnings.push(s))
+        commit({ track, tokens: tokenize(words, track.duration), unsaved: true })
+      }
+    } catch (e) {
+      if (!signal.aborted) setError([message(e), ...warnings].join(' '))
+    } finally {
+      if (!used && track && track !== current) track.buffer.dispose?.()
+      if (ab.current === controller) {
+        ab.current = null
+        setStatus('')
+      }
+    }
+  }
+  return (
+    <Modal
+      title={tr('导入音频或视频', 'Import media')}
+      close={() => {
+        cancel()
+        close()
+      }}
+    >
+      <div className="tabs">
+        <button
+          aria-pressed={!local}
+          disabled={!!status}
+          onClick={() => {
+            setError('')
+            setLocal(false)
+          }}
+        >
+          {tr('Gemini 转写', 'Transcribe')}
+        </button>
+        <button
+          aria-pressed={local}
+          disabled={!!status}
+          onClick={() => {
+            setError('')
+            setLocal(true)
+          }}
+        >
+          {tr('本地项目 / JSON', 'Project / JSON')}
+        </button>
+      </div>
+      <div
+        onDragOver={(e) => {
+          e.preventDefault()
+          setOver(true)
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          setOver(false)
+          accept([...e.dataTransfer.files])
+        }}
+        onDragLeave={() => setOver(false)}
+      >
+        <button
+          className={'drop' + (over ? ' over' : '')}
+          disabled={!!status}
+          onClick={() => sound.current?.click()}
+        >
+          {media ? <Music2 size={25} /> : <Upload size={25} />}
+          <strong>
+            {media ? media.name : tr('拖入文件，或点击选择', 'Drop a file or click to browse')}
+          </strong>
+          <small>
+            {media
+              ? (media.size / 1048576).toFixed(2) + ' MB · ' + tr('更换文件', 'Change file')
+              : 'MP4 · MOV · MP3 · WAV · M4A · FLAC'}
+          </small>
+        </button>
+        <input
+          hidden
+          type="file"
+          accept="audio/*,video/mp4,video/quicktime,.mp4,.mov,.wav,.m4a,.flac,.mp3,.ogg,.aac,.webm,.opus"
+          ref={sound}
+          onChange={(e) => {
+            accept([...(e.target.files || [])])
+            e.target.value = ''
+          }}
+        />
+        <input
+          hidden
+          type="file"
+          accept=".json,application/json"
+          ref={json}
+          onChange={(e) => {
+            accept([...(e.target.files || [])])
+            e.target.value = ''
+          }}
+        />
+        {local ? (
+          <>
+            <button className="choose" disabled={!!status} onClick={() => json.current?.click()}>
+              <FileJson size={19} />
+              {data ? data.name : tr('选择 EDL 项目或逐词 JSON 文件', 'Choose an EDL or timestamped JSON')}
+              <ChevronRight size={16} />
+            </button>
+            <p className="privacy">
+              {tr(
+                '只在本机读取。选择原始媒体和对应的 JSON，或直接用当前录音。支持按词排列的数组，每项包含 text、start、end，时间单位为秒。',
+                'Everything stays local. Choose the original media and its JSON, or use the current recording. Word arrays with text, start and end in seconds are supported.',
+              )}
+            </p>
+          </>
+        ) : (
+          <>
+            <KeyInput value={key} change={setKey} />
+            <p className="privacy">
+              <LockKeyhole size={16} />
+              {tr(
+                '密钥保存在此浏览器。确认转写后，音轨直传 Google，视频画面留在本地。可能计费，免费层数据可能用于改进产品。结束后会请求删除远端文件。',
+                'Your key stays in this browser. Transcription sends the audio track to Google. Video frames stay local. Charges may apply and free-tier data may be used to improve products. WordCut requests file deletion afterwards.',
+              )}
+            </p>
+          </>
+        )}
+      </div>
+      <p className="privacy">
+        {tr(
+          '原文件与剪辑记录将保存在此浏览器的草稿箱。',
+          'The original file and edits are saved in this browser’s drafts.',
+        )}
+      </p>
+      {hasEdits && (
+        <p className="warning">
+          {tr(
+            '当前剪辑尚未保存，打开新项目之前请先导出 JSON。',
+            'Unsaved edits may be lost. Export your current project as JSON before switching.',
+          )}
+        </p>
+      )}
+      <ErrorNote error={error} />
+      {status ? (
+        <div className="actions progress" role="status">
+          <LoaderCircle className="spin" size={19} />
+          {status}
+          <button className="btn" onClick={cancel}>
+            {tr('取消', 'Cancel')}
+          </button>
+        </div>
+      ) : (
+        <div className="actions demo-chooser">
+          <Headphones size={16} />
+          <button className="link" onClick={() => start('zh')}>
+            {tr('中文示例', '中文')}
+          </button>
+          <button className="link" onClick={() => start('en')}>
+            {tr('英文示例', 'EN demo')}
+          </button>
+          <button
+            className="btn primary"
+            disabled={local ? !data : !media || !key.trim()}
+            onClick={() => start()}
+          >
+            {local ? tr('打开项目', 'Open project') : tr('上传并转写', 'Transcribe')}
+          </button>
+        </div>
+      )}
+    </Modal>
+  )
+}

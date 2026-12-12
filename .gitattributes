@@ -1,0 +1,9 @@
+* text=auto
+*.mp3 binary
+*.gif binary
+*.zip export-ignore
+*.tar.gz export-ignore
+dist/** export-ignore
+node_modules/** export-ignore
+.env* export-ignore
+*.wordcut.json export-ignore

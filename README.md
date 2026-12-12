@@ -1,0 +1,129 @@
+# <img src="./public/brand.svg" width="32" alt=""> WordCut · 字剪
+
+**Delete words from a transcript to cut a podcast or talking-head video.** Hear the edit in your browser, then export the audio, subtitles or a timeline for your video editor.
+
+**[Try the demo ↗](https://zzgtylor.github.io/WordCut/)** · [中文说明](#中文说明) · [Run locally](#run-locally) · [Export formats](#export-and-relink) · [Contribute](./CONTRIBUTING.md)
+
+[![In 15 seconds, watch a false start disappear, three pauses shrink and the edited captions export to SRT.](./docs/wordcut-15s.gif)](https://zzgtylor.github.io/WordCut/)
+
+> **Sam**　~~Well, um, I found a bakery last Friday. Wait, let me start over.~~ I found a bakery last spring, and there's a cat who waits in line.
+
+[Original MP3 · 30.0 s](./public/demo-en.mp3) → [Edited MP3 · 22.4 s](./docs/after.mp3) · [Read the matching subtitles](./docs/after.srt)
+
+## Make your first cut
+
+Open the [demo](https://zzgtylor.github.io/WordCut/) on desktop and choose **Import → EN demo**. The sample works without a sign-up, an API key or your own recording.
+
+1. Drag from **Well** through **start over.** Press **Backspace** to remove Sam’s first take. The recording stays intact.
+2. Click **Shorten 3 gaps** to keep 0.3 seconds of room tone in each pause longer than 0.8 seconds.
+3. Press **Space** and switch between **Original** and **Edited** to hear the difference. Choose **Export → SRT** to see the captions follow the cut.
+
+Want to preview the AI tools? Undo the cuts or reopen the demo. **Find retakes** underlines “Wait, let me start over.” for review. **Generate show notes** gives you three chapters timed to your edit. With no key, these demo results come from local presets. On your own recording you can use Gemini with your own key, or [import word timestamps](#your-own-recording) and edit locally.
+
+## Run locally
+
+Use Node.js 22.12+ or 24 and npm.
+
+```sh
+git clone https://github.com/zzgtylor/WordCut.git
+cd WordCut
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite. The **EN / 中文** switch remembers your preference. Click a speaker’s name to update every paragraph and caption for that speaker.
+
+Use **⌘ / Ctrl + Z** to undo, **⌘ / Ctrl + Shift + Z** to redo, **⌘ / Ctrl + F** to search and **?** for shortcuts. Selecting deleted words and pressing Backspace restores them. A manual cut of a gap removes it with onset protection where possible. The batch command always leaves room tone.
+
+## Your own recording
+
+Drag in an audio file or an MP4 or MOV with an audio track. WordCut previews the sound and waveform. For video, the picture stays in the original file. Codec support depends on the browser. A recent desktop Chrome over HTTPS or localhost is recommended for long recordings.
+
+- **Transcribe** uses a [Google AI Studio key](https://aistudio.google.com/apikey) and [Gemini Transcribe 1](https://aistudio.google.com/docs/transcribe). Confirm the upload to send audio to Google. Video audio is extracted locally. Transcription accepts up to eight hours in this app. Speaker identification is requested for recordings up to 15 minutes. Longer recordings can also use a locally prepared multi-speaker transcript.
+- **Project / JSON** takes a matching original file and a saved `.wordcut.json` project or a time-ordered array of words. Times are seconds in the original recording. Try [the English word array](./src/demo-en.json) with [its MP3](./public/demo-en.mp3). This path works locally without a key.
+- **Find retakes** sends the remaining numbered text to [Gemini Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Review amber underlines and accept or dismiss each suggestion. **Generate show notes** creates editable chapter titles. WordCut calculates the chapter times on the edited timeline. Copy or save the notes before changing the cut or reloading.
+
+```json
+[
+  { "text": "Wait.", "start": 0.1, "end": 0.55, "speaker": "Sam" },
+  { "text": "Ready?", "start": 1.8, "end": 2.3, "speaker": "Alex" }
+]
+```
+
+## Export and relink
+
+| Output | Use |
+| --- | --- |
+| WAV / MP3 | 16-bit PCM or 128 kbps MP3 with the same crossfades as preview. Playback speed does not affect exports. |
+| SRT / WebVTT | Speaker names and cues timed to the edited audio. |
+| FCPXML 1.10 | Single-source cuts targeting Final Cut Pro and DaVinci Resolve. |
+| FCP 7 XML | Separate interchange file for [Premiere](https://helpx.adobe.com/premiere/desktop/organize-media/import-files/migrate-from-final-cut-pro-x.html). |
+| TXT / Show notes | Clean transcript or a timestamped chapter list. |
+| JSON | Editable version 2 project, including deleted words and the original SHA-256. Reopening needs the source media. Version 1 projects can be imported. |
+
+For video, check the detected frame rate, then enter the absolute path of the original or relink when prompted in your editor. Both XML formats reference existing media and round cuts to frames. They assume a constant frame rate and zero starting timecode. Check sync on variable-frame-rate phone clips and footage with camera timecode. Audio fades are rendered in WAV and MP3 only. For the same sound in your video editor, align the exported WAV at zero and mute the linked audio.
+
+XML schemas and timing are tested programmatically. Verify a short edit in your target application before committing to a long project. Direct import into CapCut or Jianying has not been verified. Use the rendered audio and SRT when a timeline importer is unavailable.
+
+## Storage and privacy
+
+The app has no application server. IndexedDB stores the original media, transcript, edits and up to 100 undo steps on this device. Refreshing restores the most recently saved draft. Clearing site data removes drafts. If storage is full or another tab has modified the same draft, save a JSON backup before switching projects. Keep the original separately. JSON contains deleted speech as text and should be treated as private.
+
+Only enable cloud functions for content you can send to Google. Keys are stored in this origin’s localStorage, readable by scripts on that origin. For real recordings, use localhost or a dedicated domain you trust. Other projects under the same GitHub Pages origin can read the same browser storage. Remove your key on shared computers. Keys stay out of projects and drafts. The app requests removal of the uploaded file after transcription and sets `store: false` on interactions. A failed or interrupted request may leave a remote copy. Retake and chapter requests send only retained text and indices. Google’s terms, quotas and charges apply. Long texts may require multiple requests.
+
+## Implementation and checks
+
+- [EDL](./src/edl.ts) preserves source timestamps. Gaps over 0.4 seconds become selectable tokens. A tail longer than 120 seconds after the last recognized word is locked and flagged. The guard checks timing, so it cannot detect every transcription error.
+- [Audio mixing](./src/mix.ts) protects up to 30 ms before retained speech when unlabelled audio is available. A splice borrows up to 15 ms per side for overlapping cosine and sine gains. Short cuts use shorter handles. The output clock stays aligned with [captions and timelines](./src/exports.ts).
+- [Media](./src/media.ts) uses incremental SHA-256, paged audio decoding and a progressive waveform. At one hour or longer the editing audio and rendered exports use 24 kHz mono. XML still links the full-quality original. Use a top-level tab with direct file saving for large renders. The app blocks in-memory audio exports over 400 MB.
+
+```sh
+npm test
+npm run build
+npm run preview
+```
+
+To self-host, publish the contents of `dist/` on a static host over HTTPS. Relative paths support subdirectories. To package committed source, write the archive outside the project.
+
+```sh
+git archive --format=zip --prefix=WordCut/ -o ../WordCut-source.zip HEAD
+```
+
+The tests use simulated Gemini responses and local fixtures. See [third-party notices and synthetic voice credits](./public/NOTICE.txt).
+
+## Help improve WordCut
+
+Can you test a short timeline in your video editor, or share a case where a filler word changes the meaning of a sentence? [See the contribution guide](./CONTRIBUTING.md) for small, reproducible examples. Please keep private recordings and API keys out of public issues.
+
+[MIT license](./LICENSE) · [Third-party notices](./public/NOTICE.txt)
+
+## 中文说明
+
+字剪是一款纯前端播客和口播视频剪辑工具。拖选文稿里的词或停顿，按退格键就能剪掉对应片段。原文件保持完整，剪辑决定保存在 EDL 中。
+
+**[打开在线示例](https://zzgtylor.github.io/WordCut/)** · [英文原音 30.0 秒](./public/demo-en.mp3) → [剪后 22.4 秒](./docs/after.mp3) · [配套字幕](./docs/after.srt)
+
+想复现上面的动图，打开「导入 → 英文示例」，从 “Well” 拖选到 “start over.”，按退格键，再把三处长停顿缩到 0.3 秒。按空格试听，切换「原音」和「剪辑版」对比。全程无需注册或填写密钥。
+
+### 本地启动与试剪
+
+安装 Node.js 22.12 以上版本或 Node.js 24，在项目根目录执行 `npm ci` 和 `npm run dev`，打开终端显示的本地地址。首次打开会按浏览器语言显示界面，顶栏可切换中英文。通过「导入」可以随时打开两段免密钥示例。未配置密钥时，示例的 AI 工具直接使用本地预置结果。英文示例标出「Wait, let me start over.」，中文示例标出迟疑语气词。播客章节会跟随剪辑后的时间轴更新。
+
+1. 拖选一段口误，按 **Backspace** 删除，再选中删除线文字按同一个键即可恢复。按 **空格** 试听，按 **⌘ / Ctrl + Z** 撤销。
+2. 「缩短停顿」默认将超过 0.8 秒的空白压到 0.3 秒，可改为 0.25 或 0.2 秒。点击已缩短的停顿可单独还原。批量删语气词默认只选呃、额、嗯、唔、um、uh。就是、然后、那个需要手动勾选。
+3. 点击说话人姓名即可批量改名，导出的净稿和字幕会同步更新。「原音」与「剪辑版」可以随时对听，下方波形始终按原始时长显示。
+4. 导入原音频或带音轨的 MP4、MOV。选择「本地项目 / JSON」并同时提供原片和逐词 JSON 就能离线剪辑。也可以在「Gemini 转写」中输入自己的密钥，确认后上传音轨。转写上限为 8 小时，仅对不超过 15 分钟的录音请求说话人识别。
+5. 「AI 标记重录与废话句」用琥珀色虚线标出建议，逐条采纳后才会剪掉。「生成播客章节」按剪辑后的时间轴生成目录。继续剪辑或刷新之前，请先复制章节或保存为 TXT。
+
+### 交付与备份
+
+- 播客可导出含交叉淡化的 WAV、128 kbps MP3、净稿和带时间戳的章节。SRT、WebVTT 字幕均使用剪辑后的时间。
+- 口播视频可导出 FCPXML，Premiere 请另选 XML。请核对帧率，导入后按需重新链接原片。时间轴按恒定帧率、零起始时码处理，包含剪点。想保留相同的淡化效果，可将导出的 WAV 放在时间轴起点并静音原轨。变帧率、相机时码和不同剪辑软件版本都需要用短片复核。剪映专业版的时间轴直导尚未验证。
+- 草稿在当前浏览器的 IndexedDB 中保存原片、文稿与最多 100 步撤销记录。刷新会恢复最近保存的草稿。浏览器清理站点数据、空间不足或跨设备工作时，请保留原片和 `.wordcut.json`。JSON 含已删文字，不含媒体和密钥。
+- 超过 0.4 秒的停顿可单独选择。保留词前最多保护 30 毫秒，剪口两侧各借最多 15 毫秒做等功率交叉淡化。末词距结尾超过 120 秒时，尾段会弹窗提示并锁定，请定位试听后单独补转写。
+- 大文件分段解码并流式计算 SHA-256。达到一小时的素材会用 24 kHz 单声道试听和导出音频，XML 仍引用原片。超大音频建议在支持直接写入磁盘的桌面 Chrome 独立标签页中导出。具体媒体格式支持取决于浏览器与编解码器。
+- 密钥保存在本机 localStorage，同站点脚本可以读取。使用真实密钥和私人素材时，推荐在本机或可信的独立域名部署。同一 GitHub Pages 域名下的其他项目也能访问相同的浏览器存储。转写会把音轨发给 Google，视频画面留在本地。应用结束转写时会请求删除远端文件，中断或失败时可能留有副本。重录分析和章节生成仅发送保留文字与编号。长文稿可能分批请求，按 Google 的实际条款、配额与计费规则执行。
+
+执行 `npm test` 运行本地测试，`npm run build` 生成可部署到 GitHub Pages 或 Vercel 的静态文件。仅发布构建输出目录的内容。源码发布请使用上面的 Git 打包命令。
+
+[MIT 许可](./LICENSE) · [依赖许可与合成语音说明](./public/NOTICE.txt)

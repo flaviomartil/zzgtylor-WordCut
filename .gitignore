@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.zip
+*.tar.gz
+*.log
+.DS_Store
+.env*
+*.wordcut.json

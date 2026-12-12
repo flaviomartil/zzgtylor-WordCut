@@ -1,0 +1,35 @@
+{
+  "name": "wordcut-studio",
+  "version": "0.2.1",
+  "description": "Edit podcasts and talking-head videos by editing their transcripts.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "preview": "vite preview",
+    "format": "prettier --write src tests vite.config.ts"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "@google/genai": "3.9.0",
+    "@noble/hashes": "^2.5.0",
+    "@tanstack/react-virtual": "^3.14.34",
+    "lucide-react": "^0.563.0",
+    "mediabunny": "^1.66.7",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "fake-indexeddb": "^6.2.9",
+    "prettier": "^3.8.0",
+    "tsx": "^4.21.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.1"
+  },
+  "license": "MIT"
+}

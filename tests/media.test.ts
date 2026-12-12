@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import { fingerprint, openDocument, projectData, type Track } from '../src/project'
+import { makeTrack, transcriptionAudio } from '../src/media'
+import { edit, initial, tokenize } from '../src/edl'
+
+function header(seconds: number, rate: number, channels: number) {
+  const size = seconds * rate * channels * 2
+  const result = Buffer.alloc(44)
+  result.write('RIFF')
+  result.writeUInt32LE(size + 36, 4)
+  result.write('WAVEfmt ', 8)
+  result.writeUInt32LE(16, 16)
+  result.writeUInt16LE(1, 20)
+  result.writeUInt16LE(channels, 22)
+  result.writeUInt32LE(rate, 24)
+  result.writeUInt32LE(rate * channels * 2, 28)
+  result.writeUInt16LE(channels * 2, 32)
+  result.writeUInt16LE(16, 34)
+  result.write('data', 36)
+  result.writeUInt32LE(size, 40)
+  return result
+}
+
+test('fingerprint consumes a stream, supports cancellation and agrees with SHA-256', async () => {
+  const bytes = Buffer.alloc(500123, 0x2a)
+  const f = new File([bytes], 'demo.aac')
+  f.arrayBuffer = async () => {
+    throw new Error('Unexpected whole-file read')
+  }
+  assert.equal(await fingerprint(f), createHash('sha256').update(bytes).digest('hex'))
+  await assert.rejects(fingerprint(f, AbortSignal.abort()), { name: 'AbortError' })
+})
+
+test('paged stereo WAV preserves channel data and supports non-sequential and cross-page reads', async () => {
+  const rate = 44100
+  const bytes = Buffer.alloc(rate * 4 * 10)
+  for (let i = 0; i < bytes.length; i += 4) {
+    bytes.writeInt16LE(8192, i)
+    bytes.writeInt16LE(-16384, i + 2)
+  }
+  const f = new File([header(10, rate, 2), bytes], 'example.wav', { type: 'audio/wav' })
+  const track = await makeTrack(f)
+  try {
+    assert.equal(track.video, undefined)
+    assert.equal(track.duration, 10)
+    assert.equal(track.buffer.sampleRate, rate)
+    assert.equal(track.buffer.numberOfChannels, 2)
+    assert.equal(await transcriptionAudio(track), f)
+    // The overview should reach the second page even before a seek.
+    assert.equal(track.buffer.peaks.at(-1), 0)
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('No background waveform update')), 3000)
+      const unsubscribe = track.buffer.onPeaks!(() => {
+        if (track.buffer.peaks.at(-1) !== 0.5) return
+        unsubscribe()
+        clearTimeout(timeout)
+        resolve()
+      })
+    })
+    const [a, b] = await track.buffer.read(8 * rate - 10, 8 * rate + 10)
+    assert.deepEqual([...a], new Array(20).fill(0.25))
+    assert.deepEqual([...b], new Array(20).fill(-0.5))
+    assert.equal((await track.buffer.read(0, 1))[1][0], -0.5)
+    assert.equal(track.buffer.peaks[0], 0.5)
+    await assert.rejects(track.buffer.read(0, track.buffer.length + 1), RangeError)
+  } finally {
+    track.buffer.dispose?.()
+  }
+})
+
+test('8 h WAV reads bounded slices at head, page boundary and tail, without a whole-file PCM allocation', async () => {
+  const rate = 48000,
+    duration = 8 * 3600
+  const bytes = header(duration, rate, 1)
+  let supplied = 0
+  // A virtual disk fixture. Only the requested chunks of this 2.76 GB file exist.
+  const file = new File([bytes], 'long.wav', { type: 'audio/wav' })
+  const size = 44 + duration * rate * 2
+  Object.defineProperty(file, 'size', { value: size })
+  file.arrayBuffer = async () => {
+    throw Error('Unexpected whole-file read')
+  }
+  file.slice = (start = 0, end = size) => {
+    assert.ok(start >= 0 && start < size && start % 2 === 0)
+    const part = new Blob()
+    part.stream = () => {
+      let pos = start
+      return new ReadableStream({
+        pull(controller) {
+          const n = Math.min(end - pos, 65536)
+          if (!n) return controller.close()
+          const chunk = new Uint8Array(n)
+          new Int16Array(chunk.buffer).fill(16384)
+          if (pos < 44) chunk.set(bytes.subarray(pos))
+          pos += n
+          supplied += n
+          controller.enqueue(chunk)
+        },
+      })
+    }
+    return part
+  }
+  // A paired immutable draft supplies its stored digest. The streaming hash is tested separately.
+  const track = await makeTrack(file, false, undefined, undefined, 'a'.repeat(64))
+  try {
+    const source = track.buffer
+    assert.equal(source.duration, duration)
+    assert.equal(source.sampleRate, 24000)
+    assert.equal(source.numberOfChannels, 1)
+    assert.equal(track.audio?.sampleRate, 48000)
+    for (const t of [2, 14400, 28799]) {
+      const n = t * source.sampleRate
+      const [samples] = await source.read(n - 10, n + 10)
+      for (const value of samples) assert.ok(Math.abs(value - 0.5) < 1e-6)
+    }
+    assert.ok(supplied < 32 * 1024 * 1024, 'Partial reads unexpectedly scanned the whole file')
+  } finally {
+    track.buffer.dispose?.()
+  }
+})
+
+test('EDL v2 preserves shortened gaps and renamed speakers and protects a truncated tail even after tampering', () => {
+  const track = { title: 'Example', name: 'example.wav', duration: 180, hash: 'abc' } as Track
+  let h = initial(
+    tokenize(
+      [
+        { text: 'One', speaker: 'A', start: 0, end: 1 },
+        { text: 'two.', speaker: 'A', start: 2, end: 3 },
+      ],
+      180,
+    ),
+  )
+  h = edit(h, { type: 'shorten', indices: [1, 3], keep: 0.27 })
+  h = edit(h, { type: 'rename', from: 'A', to: 'Morgan' })
+  const d = JSON.parse(projectData(track, h.tokens))
+  assert.equal(d.version, 2)
+  d.tokens[3].protected = false
+  d.tokens[3].deleted = true
+  d.tokens[3].keep = 0.001
+  assert.deepEqual(openDocument(d, track).tokens, h.tokens)
+  d.tokens[1].keep = 3
+  assert.throws(() => openDocument(d, track))
+  d.version = 1
+  assert.equal(openDocument(d, track).tokens[1].keep, undefined)
+})
+
+test('avoid uploading a video on cancellation or when duration exceeds the transcription limit', async () => {
+  const file = new File([new Uint8Array([0])], 'fixture.mp4', { type: 'video/mp4' })
+  const track = { name: file.name, file, duration: 8 * 3600 + 1 } as Track
+  await assert.rejects(transcriptionAudio(track, AbortSignal.abort()), { name: 'AbortError' })
+  await assert.rejects(transcriptionAudio(track), /8/)
+})

@@ -1,0 +1,128 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  tokenize,
+  initial,
+  edit,
+  buildPlan,
+  sourceAt,
+  editedAt,
+  transcript,
+  fmt,
+  defaultFillers,
+  fillerWords,
+} from '../src/edl'
+import { projectData, openDocument, type Track } from '../src/project'
+const words = [
+  { text: '甲', start: 0.1, end: 1, speaker: 'A' },
+  { text: '乙', start: 1.4, end: 2, speaker: 'A' },
+  { text: '丙', start: 3, end: 4, speaker: 'B' },
+]
+const tokens = tokenize(words, 4.2)
+const toggle = (...indices: number[]) => ({ type: 'toggle' as const, indices })
+test('a gap of 400ms is not a pause, 401ms is', () => {
+  assert.equal(tokens.length, 4)
+  assert.equal(tokens[2].kind, 'pause')
+  assert.equal(tokenize([{ ...words[0], start: 0.401 }], 1).length, 2)
+})
+test('mixed selections, undo/redo, branching edits', () => {
+  const a = edit(initial(tokens), toggle(2))
+  const b = edit(a, toggle(1, 2))
+  assert.deepEqual(
+    b.undo.map((p) => p.indices),
+    [[2], [1]],
+  )
+  const u = edit(b, { type: 'undo' })
+  assert.deepEqual(u.tokens, a.tokens)
+  assert.deepEqual(edit(u, { type: 'redo' }), b)
+  assert.deepEqual(edit(u, toggle(2)).tokens, tokens)
+  assert.equal(edit(u, toggle(0)).redo.length, 0)
+  assert.equal(transcript(b.tokens), 'A　甲\n\nB　丙')
+})
+test('coalesce adjacent cuts, closed-open seek boundaries', () => {
+  const p = buildPlan(edit(initial(tokens), toggle(1, 2)).tokens, 4.2)
+  assert.deepEqual(p.cuts, [{ start: 1.4, end: 2.97 }])
+  assert.equal(sourceAt(p, 1.4), 2.97)
+  assert.equal(editedAt(p, 2.5), 1.4)
+  assert.ok(Math.abs(p.total - 2.63) < 1e-7)
+  assert.equal(buildPlan(edit(initial(tokens), toggle(0, 1, 2, 3)).tokens, 4.2).total, 0)
+})
+test('all deletion masks partition source and map playback time reversibly', () => {
+  for (let m = 0; m < 16; m++) {
+    const p = buildPlan(
+      tokens.map((t, i) => ({ ...t, deleted: !!((m >> i) & 1) })),
+      4.2,
+    )
+    assert.ok(Math.abs(p.total + p.cuts.reduce((s, c) => s + c.end - c.start, 0) - 4.2) < 1e-7)
+    for (let t = 0; t < p.total; t += 0.01) assert.ok(Math.abs(editedAt(p, sourceAt(p, t)) - t) < 1e-7)
+  }
+})
+test('EDL roundtrip, fingerprint mismatch and unsafe imports', () => {
+  const track = { name: 'test.wav', duration: 4.2, title: 'test', hash: 'abc' } as Track
+  const state = edit(initial(tokens), toggle(0, 2))
+  const doc = JSON.parse(projectData(track, state.tokens))
+  assert.deepEqual(openDocument(doc, track).tokens, state.tokens)
+  assert.throws(() => openDocument(doc, { ...track, hash: 'b' }))
+  assert.throws(() => openDocument([...words].reverse(), track))
+  assert.throws(() => openDocument([{}], track))
+  assert.throws(() => openDocument({ format: 'wordcut-edl' }, track))
+  assert.equal(fmt(3601.55, true), '01:00:01.5')
+})
+
+test('deleting a word protects 30ms of available lead-in, without resurrecting speech', () => {
+  const partial = buildPlan(edit(initial(tokens), toggle(0)).tokens, 4.2)
+  assert.ok(Math.abs(partial.clips[0].start - 1.37) < 1e-7)
+  const close = tokenize([words[0], { ...words[1], start: 1.013 }], 2)
+  const touching = tokenize([words[0], { ...words[1], start: 1 }], 2)
+  for (const t of [close, touching])
+    assert.equal(buildPlan(edit(initial(t), toggle(0)).tokens, 2).clips[0].start, 1)
+})
+
+test('shortening preserves room tone at both edges, follows undo/redo and resets', () => {
+  const a = edit(initial(tokens), { type: 'shorten', indices: [0, 2, 2], keep: 0.3 })
+  assert.equal(a.tokens[2].keep, 0.3)
+  assert.equal(a.tokens[2].deleted, false)
+  assert.equal(a.tokens[0].keep, undefined)
+  const plan = buildPlan(a.tokens, 4.2)
+  assert.deepEqual(plan.cuts, [{ start: 2.15, end: 2.85 }])
+  assert.ok(Math.abs(editedAt(plan, 3) - 2.3) < 1e-8)
+  assert.ok(Math.abs(plan.total - 3.5) < 1e-8)
+  const b = edit(a, { type: 'shorten', indices: [2], keep: 0.25 })
+  assert.equal(edit(b, { type: 'undo' }).tokens[2].keep, 0.3)
+  assert.equal(edit(b, { type: 'shorten', indices: [2], keep: 0 }).tokens[2].keep, undefined)
+  assert.deepEqual(edit(a, { type: 'undo' }).tokens, tokens)
+  assert.deepEqual(edit(edit(a, { type: 'undo' }), { type: 'redo' }), a)
+  const track = { name: 'test.wav', duration: 4.2, title: 'test', hash: 'abc' } as Track
+  assert.deepEqual(openDocument(JSON.parse(projectData(track, b.tokens)), track).tokens, b.tokens)
+})
+
+test('long unmatched tails are always protected, even after suspicious re-import', () => {
+  assert.ok(!tokenize([words[0]], 121).at(-1)?.protected)
+  const t = tokenize([words[0]], 121.001)
+  assert.equal(t[1].protected, true)
+  assert.deepEqual(edit(initial(t), toggle(1)), initial(t))
+  assert.deepEqual(edit(initial(t), { type: 'shorten', indices: [1], keep: 0.3 }), initial(t))
+  const dangerous = t.map((x) => ({ ...x, deleted: true }))
+  const plan = buildPlan(dangerous, 121.001)
+  assert.deepEqual(plan.clips, [{ start: 1, end: 121.001, offset: 0 }])
+  const track = { name: 'test.wav', duration: 121.001, title: 'test', hash: 'abc' } as Track
+  const doc = JSON.parse(projectData(track, dangerous))
+  delete doc.tokens[1].protected
+  doc.tokens[1].keep = 0.28
+  assert.deepEqual(openDocument(doc, track).tokens[1], t[1])
+})
+
+test('speaker rename is transactional and reversible even after merging two names', () => {
+  const a = edit(initial(tokens), { type: 'rename', from: 'A', to: 'B' })
+  assert.ok(a.tokens.every((t) => t.speaker === 'B'))
+  assert.deepEqual(edit(a, { type: 'undo' }).tokens, tokens)
+  assert.ok(transcript(a.tokens).startsWith('B'))
+})
+
+test('common linking words are opt-in', () => {
+  for (const t of ['呃', '额', '嗯', '唔', 'um', 'uh']) assert.ok(defaultFillers.includes(t))
+  for (const t of ['那个', '然后', '就是']) {
+    assert.ok(!defaultFillers.includes(t))
+    assert.ok(fillerWords.includes(t))
+  }
+})

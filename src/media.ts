@@ -1,0 +1,518 @@
+import type { Input, InputVideoTrack, AudioSampleSink } from 'mediabunny'
+import { tr } from './i18n'
+import { fingerprint, type Track } from './project'
+import type { AudioSource } from './source'
+
+type Progress = (text: string) => void
+type Bunny = typeof import('mediabunny')
+const MiB = 1024 ** 2
+const PAGE_SECONDS = 8
+const MAX_PAGES = 4
+const MAX_UPLOAD = 2048 * MiB
+const percent = (n: number) => Math.min(100, Math.floor(n * 100)) + '%'
+
+function openMedia(m: Bunny, file: File) {
+  return new m.Input({
+    // Only standalone formats. In particular, do not follow URLs from playlist inputs.
+    formats: [m.MP4, m.QTFF, m.MP3, m.WAVE, m.ADTS, m.OGG, m.FLAC, m.WEBM, m.MATROSKA],
+    source: new m.BlobSource(file, { maxCacheSize: 8 * MiB }),
+  })
+}
+
+class MediaError extends Error {}
+const errorDecode = () =>
+  new MediaError(
+    tr(
+      '无法分段解码此音轨。请用新版 Chrome 打开，或先把音轨转换为 WAV、MP3 或 AAC。',
+      'This audio track cannot be decoded in chunks. Use a recent Chrome browser or convert the audio to WAV, MP3 or AAC.',
+    ),
+  )
+const errorLength = () => new MediaError(tr('媒体时长无效。', 'Invalid media duration.'))
+
+function peaksFor(duration: number) {
+  return new Float32Array(Math.max(1, Math.min(240000, Math.ceil(duration * 200))))
+}
+function addPeaks(peaks: Float32Array, channel: Float32Array, first: number, total: number) {
+  const width = total / peaks.length
+  const stride = Math.max(1, Math.floor(width / 160))
+  for (let i = 0; i < channel.length; i += stride) {
+    const idx = Math.floor((first + i) / width)
+    const x = Math.abs(channel[i])
+    if (x > peaks[idx]) peaks[idx] = x
+  }
+}
+
+function checkRange(from: number, to: number, length: number) {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > length)
+    throw new RangeError(tr('音频区间超出范围。', 'Audio range is out of bounds.'))
+}
+
+/** Only called on the bundled demo and small, duration-checked files. */
+async function decodeSmall(file: File, sampleRate: number, signal?: AbortSignal): Promise<AudioSource> {
+  signal?.throwIfAborted()
+  const ctx = new OfflineAudioContext(1, 1, sampleRate)
+  const bytes = await file.arrayBuffer()
+  signal?.throwIfAborted()
+  const pcm = await ctx.decodeAudioData(bytes)
+  signal?.throwIfAborted()
+  const { length, numberOfChannels, duration } = pcm
+  const peaks = peaksFor(duration)
+  const data = Array.from({ length: numberOfChannels }, (_, i) => pcm.getChannelData(i))
+  for (const c of data) addPeaks(peaks, c, 0, length)
+  return {
+    sampleRate: pcm.sampleRate,
+    length,
+    numberOfChannels,
+    duration,
+    peaks,
+    async read(start, end) {
+      checkRange(start, end, length)
+      return data.map((c) => c.slice(start, end))
+    },
+  }
+}
+
+const PAD = 24
+/** Polyphase windowed sinc. Compute phase from absolute frame positions so seeking
+ *  into a paged 44.1 kHz source doesn't reset the 44.1 -> 24 kHz resampling clock. */
+function converter(fromRate: number, toRate: number) {
+  const ratio = fromRate / toRate
+  const phases = 256
+  const cutoff = 0.93 * Math.min(1, 1 / ratio)
+  const table = Array.from({ length: phases + 1 }, (_, p) => {
+    const w = new Float32Array(2 * PAD)
+    let sum = 0
+    for (let i = 0; i < w.length; i++) {
+      const x = i - PAD + 1 - p / phases
+      w[i] =
+        (x === 0 ? cutoff : Math.sin(Math.PI * cutoff * x) / (Math.PI * x)) *
+        (0.5 + 0.5 * Math.cos((Math.PI * x) / PAD))
+      sum += w[i]
+    }
+    for (let i = 0; i < w.length; i++) w[i] /= sum
+    return w
+  })
+  return (data: Float32Array, inputStart: number, start: number, end: number) => {
+    const out = new Float32Array(end - start)
+    for (let i = 0; i < out.length; i++) {
+      const pos = (start + i) * ratio - inputStart
+      const k = Math.floor(pos)
+      const h = table[Math.round((pos - k) * phases)]
+      let value = 0
+      for (let j = 0; j < h.length; j++) value += data[k - PAD + 1 + j] * h[j]
+      out[i] = value
+    }
+    return out
+  }
+}
+
+/** Keep a short LRU of decoded pages, never a full AudioBuffer for long media.
+ *  AudioSampleSink is the PCM-level variant of AudioBufferSink and also decodes
+ *  MOV/WAV PCM natively. Its iterator handles codec seek pre-roll separately. */
+function pagedSource(
+  input: Input,
+  sink: AudioSampleSink,
+  origin: number,
+  duration: number,
+  rate: number,
+  channels: number,
+  long: boolean,
+): AudioSource {
+  const sampleRate = long ? 24000 : outputRate(rate)
+  const numberOfChannels = long ? 1 : channels
+  const length = Math.round(duration * sampleRate)
+  const pageSize = sampleRate * PAGE_SECONDS
+
+  const peaks = peaksFor(duration)
+  const pages = new Map<number, Promise<Float32Array[]>>()
+  const resample = rate === sampleRate ? null : converter(rate, sampleRate)
+  let closed = false
+  let running = 0
+  const waiting: Array<() => void> = []
+  const listeners = new Set<() => void>()
+  let scanning = false
+  let scanFrom = PAGE_SECONDS
+
+  async function decodePage(page: number) {
+    // Bound parallel seeks, including when scrubbing the waveform.
+    if (running >= 2) await new Promise<void>((resume) => waiting.push(resume))
+    running++
+    try {
+      if (closed) throw new DOMException('Closed', 'AbortError')
+      const start = page * pageSize,
+        end = Math.min(length, start + pageSize)
+      const srcStart = resample ? Math.floor((start * rate) / sampleRate) - PAD - 1 : start
+      const srcEnd = resample ? Math.ceil((end * rate) / sampleRate) + PAD + 1 : end
+      const data = Array.from({ length: numberOfChannels }, () => new Float32Array(srcEnd - srcStart))
+      const temp = new Float32Array(Math.min(16384, srcEnd - srcStart))
+      // One extra packet of margin avoids missing the sample that straddles a page edge.
+      const from = origin + srcStart / rate
+      const to = origin + srcEnd / rate
+      for await (const sample of sink.samples(from - 0.05, to + 0.001)) {
+        try {
+          if (closed) throw new DOMException('Closed', 'AbortError')
+          if (sample.sampleRate !== rate || sample.numberOfChannels !== channels) throw errorDecode()
+          const base = Math.round((sample.timestamp - origin) * rate) - srcStart
+          const last = Math.min(sample.numberOfFrames, data[0].length - base)
+          for (let f = Math.max(0, -base); f < last; f += temp.length) {
+            const n = Math.min(temp.length, last - f)
+            for (let c = 0; c < channels; c++) {
+              const dest = data[long ? 0 : c]
+              const segment = dest.subarray(base + f, base + f + n)
+              sample.copyTo(long && channels > 1 ? temp : segment, {
+                format: 'f32-planar',
+                planeIndex: c,
+                frameOffset: f,
+                frameCount: n,
+              })
+              if (long && channels > 1) for (let i = 0; i < n; i++) segment[i] += temp[i] / channels
+            }
+          }
+        } finally {
+          sample.close()
+        }
+      }
+      const decoded = resample ? data.map((d) => resample(d, srcStart, start, end)) : data
+      for (const channel of decoded) addPeaks(peaks, channel, start, length)
+      return decoded
+    } finally {
+      running--
+      waiting.shift()?.()
+    }
+  }
+
+  function getPage(index: number) {
+    const cached = pages.get(index)
+    if (cached) pages.delete(index)
+    const promise = cached ?? decodePage(index)
+    pages.set(index, promise)
+    if (!cached)
+      void promise.catch(() => {
+        if (pages.get(index) === promise) pages.delete(index)
+      })
+    if (pages.size > MAX_PAGES) pages.delete(pages.keys().next().value!)
+    return promise
+  }
+
+  /** Read one sequential stream for the overview. Do not resample or retain
+   *  its PCM, and never evict the pages required by the playhead. */
+  async function scanPeaks() {
+    if (scanning || closed || scanFrom >= duration) return
+    scanning = true
+    let stamp = performance.now(),
+      lastYield = stamp
+    const plane = new Float32Array(16384)
+    try {
+      for await (const sample of sink.samples(origin + scanFrom, origin + duration)) {
+        try {
+          if (closed || !listeners.size) return
+          const first = Math.round((sample.timestamp - origin) * sample.sampleRate)
+          for (let f = 0; f < sample.numberOfFrames; f += plane.length) {
+            const n = Math.min(plane.length, sample.numberOfFrames - f)
+            for (let c = 0; c < sample.numberOfChannels; c++) {
+              sample.copyTo(plane, { format: 'f32-planar', planeIndex: c, frameOffset: f, frameCount: n })
+              addPeaks(peaks, plane.subarray(0, n), first + f, duration * sample.sampleRate)
+            }
+          }
+          scanFrom = sample.timestamp - origin + sample.duration
+        } finally {
+          sample.close()
+        }
+        const now = performance.now()
+        if (now - stamp >= 400) {
+          for (const fn of listeners) fn()
+          stamp = now
+        }
+        if (now - lastYield >= 20) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 4))
+          lastYield = performance.now()
+        }
+      }
+      scanFrom = duration
+      for (const fn of listeners) fn()
+    } catch {
+      // A background scan is optional. Foreground reads propagate decode errors.
+    } finally {
+      scanning = false
+    }
+  }
+  return {
+    length,
+    duration: length / sampleRate,
+    numberOfChannels,
+    sampleRate,
+    peaks,
+    async read(start, end) {
+      checkRange(start, end, length)
+      if (closed) throw new DOMException('Closed', 'AbortError')
+      const out = Array.from({ length: numberOfChannels }, () => new Float32Array(end - start))
+      for (let i = start; i < end;) {
+        const page = Math.floor(i / pageSize),
+          offset = i - page * pageSize
+        const pcm = await getPage(page)
+        const n = Math.min(end - i, pcm[0].length - offset)
+        if (n <= 0) throw errorDecode()
+        for (let c = 0; c < numberOfChannels; c++)
+          out[c].set(pcm[c].subarray(offset, offset + n), i - start)
+        i += n
+      }
+      return out
+    },
+    onPeaks(fn) {
+      listeners.add(fn)
+      void scanPeaks()
+      return () => listeners.delete(fn)
+    },
+    dispose() {
+      if (closed) return
+      closed = true
+      listeners.clear()
+      pages.clear()
+      input.dispose()
+    },
+  }
+}
+
+function outputRate(rate: number) {
+  return rate === 44100 || rate === 24000 ? rate : 48000
+}
+
+async function videoInfo(video: InputVideoTrack): Promise<NonNullable<Track['video']>> {
+  const [width, height, stats] = await Promise.all([
+    video.getDisplayWidth(),
+    video.getDisplayHeight(),
+    video.computePacketStats(240),
+  ])
+  const fps = stats.averagePacketRate
+  return { width, height, fps: Number.isFinite(fps) && fps > 0 ? fps : 30 }
+}
+
+async function readMedia(file: File, demo: boolean, signal?: AbortSignal) {
+  if (demo && file.size < 2 * MiB && typeof OfflineAudioContext !== 'undefined') {
+    const buffer = await decodeSmall(file, 24000, signal)
+    return { buffer, audio: { sampleRate: 24000, numberOfChannels: buffer.numberOfChannels } }
+  }
+  const m = await import('mediabunny')
+  const input = openMedia(m, file)
+  let keepInput = false
+  const abort = () => input.dispose()
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    signal?.throwIfAborted()
+    if (!(await input.canRead())) throw errorDecode()
+    const audioTrack = await input.getPrimaryAudioTrack()
+    if (!audioTrack)
+      throw new MediaError(tr('文件没有可读取的音轨。', 'The file has no readable audio track.'))
+    const v = await input.getPrimaryVideoTrack()
+    const primary = v ?? audioTrack
+    const origin = Math.max(0, await primary.getFirstTimestamp())
+    const end = v
+      ? await v.computeDuration()
+      : ((await audioTrack.getDurationFromMetadata()) ?? (await audioTrack.computeDuration()))
+    const duration = end - origin
+    if (!(Number.isFinite(duration) && duration > 0 && Number.isSafeInteger(Math.round(duration * 384000))))
+      throw errorLength()
+    const [sampleRate, numberOfChannels] = await Promise.all([
+      audioTrack.getSampleRate(),
+      audioTrack.getNumberOfChannels(),
+    ])
+    if (!(sampleRate >= 1000 && sampleRate <= 384000 && numberOfChannels >= 1 && numberOfChannels <= 32))
+      throw errorDecode()
+    const audio = { sampleRate, numberOfChannels }
+    const video = v ? await videoInfo(v) : undefined
+    const canDecode = await audioTrack.canDecode()
+    const small =
+      file.size <= 24 * MiB &&
+      duration < 300 &&
+      duration * outputRate(sampleRate) * numberOfChannels * 4 <= 72 * MiB
+    if (small && (!v || !canDecode) && typeof OfflineAudioContext !== 'undefined') {
+      try {
+        const buffer = await decodeSmall(file, outputRate(sampleRate), signal)
+        return { buffer, audio, video }
+      } catch {
+        signal?.throwIfAborted()
+      }
+    }
+    if (!canDecode) throw errorDecode()
+    const sink = new m.AudioSampleSink(audioTrack)
+    const buffer = pagedSource(
+      input,
+      sink,
+      origin,
+      duration,
+      sampleRate,
+      numberOfChannels,
+      duration >= 3600,
+    )
+    // Validate the first page before committing a new project or uploading anything.
+    await buffer.read(0, Math.min(buffer.length, 1))
+    signal?.throwIfAborted()
+    keepInput = true
+    return { buffer, audio, video }
+  } finally {
+    signal?.removeEventListener('abort', abort)
+    if (!keepInput) input.dispose()
+  }
+}
+
+export async function makeTrack(
+  file: File,
+  demo = false,
+  signal?: AbortSignal,
+  onStatus?: Progress,
+  cachedHash?: string,
+): Promise<Track> {
+  signal?.throwIfAborted()
+  if (!file.size) throw new Error(tr('文件为空，请重新选择。', 'This file is empty. Choose another file.'))
+  onStatus?.(tr('读取媒体信息…', 'Reading media information…'))
+  let media: Awaited<ReturnType<typeof readMedia>>
+  try {
+    media = await readMedia(file, demo, signal)
+  } catch (e) {
+    signal?.throwIfAborted()
+    if (e instanceof MediaError) throw e
+    throw errorDecode()
+  }
+  try {
+    signal?.throwIfAborted()
+    // A cached hash is valid only with the exact immutable Blob from the same local draft.
+    const hash =
+      cachedHash && /^[0-9a-f]{64}$/.test(cachedHash)
+        ? cachedHash
+        : await fingerprint(file, signal, (f) =>
+            onStatus?.(tr('校验原始媒体 ', 'Verifying original media ') + percent(f)),
+          )
+    signal?.throwIfAborted()
+    return {
+      ...media,
+      hash,
+      file,
+      name: file.name,
+      duration: media.buffer.duration,
+      demo,
+      title: demo
+        ? tr('城市漫游 · 下班后的两站路', 'City Walks')
+        : file.name.replace(/\.[^.]+$/, '') || tr('未命名录音', 'Untitled recording'),
+    }
+  } catch (e) {
+    media.buffer.dispose?.()
+    throw e
+  }
+}
+
+/** Fast path for the usual MP4/MOV AAC track. Stream the AAC packets to ADTS
+ *  in bounded chunks. No image frames, metadata, or auxiliary tracks are copied. */
+async function extractAAC(track: Track, signal?: AbortSignal, progress?: Progress): Promise<File | null> {
+  const m = await import('mediabunny')
+  const input = openMedia(m, track.file)
+  try {
+    signal?.throwIfAborted()
+    const audio = await input.getPrimaryAudioTrack()
+    if (!audio || (await audio.getCodec()) !== 'aac') return null
+    const video = await input.getPrimaryVideoTrack()
+    const origin = video ? Math.max(0, await video.getFirstTimestamp()) : 0
+    const start = await audio.getFirstTimestamp()
+    // ADTS doesn't describe timestamp holes. If the stream has been deliberately
+    // offset relative to the picture, encode the synchronized PCM instead.
+    if (Math.abs(start - origin) > 0.05) return null
+    const bitrate = await audio.getAverageBitrate()
+    if (bitrate && (bitrate * track.duration) / 8 > MAX_UPLOAD * 0.95) return null
+    const parts: Blob[] = []
+    let position = 0
+    const target = new m.StreamTarget(
+      new WritableStream({
+        write(chunk) {
+          signal?.throwIfAborted()
+          if (position !== chunk.position || position + chunk.data.length > MAX_UPLOAD) throw errorDecode()
+          parts.push(new Blob([chunk.data]))
+          position += chunk.data.length
+        },
+      }),
+      { chunked: true, chunkSize: MiB },
+    )
+    const output = new m.Output({ format: new m.AdtsOutputFormat(), target })
+    const conversion = await m.Conversion.init({
+      input,
+      output,
+      tracks: 'primary',
+      video: { discard: true },
+      copy: { mode: 'forced', shiftTolerance: 0.05 },
+      trim: { start: origin, end: origin + track.duration },
+      tags: {},
+      showWarnings: false,
+    })
+    if (!conversion.isValid) return null
+    let prev = ''
+    conversion.onProgress = (f) => {
+      const value = percent(f)
+      if (value !== prev) progress?.(tr('提取音轨 ', 'Extracting audio ') + value)
+      prev = value
+    }
+    const cancel = () => {
+      void conversion.cancel().catch(() => {})
+    }
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      await conversion.execute()
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+    }
+    signal?.throwIfAborted()
+    return position ? new File(parts, 'audio.aac', { type: 'audio/aac' }) : null
+  } catch {
+    signal?.throwIfAborted()
+    return null
+  } finally {
+    input.dispose()
+  }
+}
+
+/** Prepare just the audio for Google. The original File remains bound to the project. */
+export async function transcriptionAudio(
+  track: Track,
+  signal?: AbortSignal,
+  onStatus?: Progress,
+): Promise<File> {
+  signal?.throwIfAborted()
+  if (track.duration > 8 * 3600)
+    throw new Error(
+      tr(
+        '一次转写最多 8 小时，请分段导入。',
+        'Transcription is limited to 8 hours per file. Split the recording first.',
+      ),
+    )
+  const video = track.video || /^video\//i.test(track.file.type) || /\.(mp4|mov|m4v|mkv)$/i.test(track.name)
+  if (!video && track.file.size <= MAX_UPLOAD) return track.file
+  onStatus?.(tr('正在本地提取音轨…', 'Extracting the audio track locally…'))
+  if (video) {
+    const audio = await extractAAC(track, signal, onStatus)
+    if (audio) return audio
+  }
+  // PCM MOV, unsupported AAC layouts and >2 GiB audio take a bounded MP3 path.
+  const { encodeMp3 } = await import('./mp3')
+  signal?.throwIfAborted()
+  const src = track.buffer
+  const sound: AudioSource =
+    src.numberOfChannels <= 2
+      ? src
+      : {
+          ...src,
+          numberOfChannels: 1,
+          async read(start, end) {
+            const channels = await src.read(start, end)
+            const mono = new Float32Array(end - start)
+            for (const c of channels)
+              for (let i = 0; i < mono.length; i++) mono[i] += c[i] / channels.length
+            return [mono]
+          },
+        }
+  const audio = await encodeMp3(
+    sound,
+    [{ start: 0, end: track.duration }],
+    (n) => onStatus?.(tr('生成转写音轨 ', 'Encoding transcription audio ') + percent(n)),
+    signal,
+  )
+  signal?.throwIfAborted()
+  return new File([audio], 'audio.mp3', { type: 'audio/mpeg' })
+}

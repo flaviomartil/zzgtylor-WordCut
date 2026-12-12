@@ -1,0 +1,136 @@
+import { tokenize, type Word, type Token } from './edl'
+import { tr } from './i18n'
+import { digestBlob } from './mediaHash'
+import type { AudioSource } from './source'
+
+export interface Track {
+  title: string
+  name: string
+  duration: number
+  hash: string
+  buffer: AudioSource
+  demo: boolean
+  file: File
+  video?: { width: number; height: number; fps: number }
+  audio?: { sampleRate: number; numberOfChannels: number }
+  demoLang?: 'zh' | 'en'
+}
+
+/** Send the immutable File handle, never the user's file contents as one giant ArrayBuffer. */
+export async function fingerprint(
+  data: Blob | ArrayBuffer,
+  signal?: AbortSignal,
+  progress?: (fraction: number) => void,
+): Promise<string> {
+  signal?.throwIfAborted()
+  const file = data instanceof Blob ? data : new Blob([data])
+  if (file.size >= 8 * 1024 ** 2 && typeof Worker !== 'undefined') {
+    let worker: Worker | undefined
+    let stop: (() => void) | undefined
+    try {
+      const task = (worker = new Worker(new URL('./mediaHash.worker.ts', import.meta.url), {
+        type: 'module',
+      }))
+      return await new Promise<string>((resolve, reject) => {
+        stop = () => reject(signal?.reason)
+        signal?.addEventListener('abort', stop, { once: true })
+        task.onmessage = ({ data }) => {
+          if (data.error) reject(new Error('digest'))
+          else if (data.result) resolve(data.result)
+          else progress?.(data.progress)
+        }
+        task.onerror = (e) => {
+          e.preventDefault()
+          reject(new Error('worker'))
+        }
+        task.onmessageerror = () => reject(new Error('worker'))
+        task.postMessage(file)
+      })
+    } catch {
+      signal?.throwIfAborted()
+      // A restrictive CSP may disable module workers. Keep the fallback incremental too.
+    } finally {
+      if (stop) signal?.removeEventListener('abort', stop)
+      worker?.terminate()
+    }
+  }
+  return digestBlob(file, signal, progress)
+}
+
+export function projectData(track: Track, tokens: Token[]) {
+  return JSON.stringify(
+    {
+      format: 'wordcut-edl',
+      version: 2,
+      title: track.title,
+      audio: { name: track.name, sha256: track.hash, duration: track.duration },
+      tokens,
+    },
+    null,
+    2,
+  )
+}
+export function openDocument(doc: unknown, track: Track) {
+  if (Array.isArray(doc)) {
+    if (doc.some((w, i) => !w || w.start < (doc[i - 1]?.start || 0) || w.end > track.duration + 0.25))
+      throw new Error(
+        tr(
+          '逐词时间与录音不符，请检查词序和录音长度。',
+          'Word timestamps do not match the media. Check their order and duration.',
+        ),
+      )
+    return { title: track.title, tokens: tokenize(doc as Word[], track.duration) }
+  }
+  const d = doc as ReturnType<typeof JSON.parse>
+  if (!d || d.format !== 'wordcut-edl' || ![1, 2].includes(d.version) || !Array.isArray(d.tokens))
+    throw new Error(
+      tr(
+        '请选择 WordCut 项目，或带有秒级 start、end 和 text 字段的 JSON 数组。',
+        'Choose a WordCut project or a JSON array with text, start and end in seconds.',
+      ),
+    )
+  if (d.audio?.sha256 !== track.hash)
+    throw new Error(
+      tr(
+        '项目与所选媒体不匹配，请使用原始文件。',
+        'Media does not match this project. Please select its original file.',
+      ),
+    )
+  const tokens = tokenize(
+    d.tokens.filter((t: Token) => t?.kind === 'word'),
+    track.duration,
+  )
+  const invalid = () =>
+    new Error(tr('剪辑区间已损坏或与媒体不匹配。', 'Invalid edit ranges or mismatched media.'))
+  if (tokens.length !== d.tokens.length) throw invalid()
+  tokens.forEach((t, i) => {
+    const saved = d.tokens[i] as Token
+    if (
+      !saved ||
+      saved.kind !== t.kind ||
+      !Number.isFinite(saved.start) ||
+      !Number.isFinite(saved.end) ||
+      Math.abs(saved.start - t.start) > 0.03 ||
+      Math.abs(saved.end - t.end) > 0.03 ||
+      typeof saved.deleted !== 'boolean'
+    )
+      throw invalid()
+    // Recompute protection from the media length. Never trust a saved deletion on an untranscribed tail.
+    if (t.protected) return
+    t.deleted = saved.deleted
+    if (d.version === 2 && saved.keep !== undefined) {
+      if (
+        t.kind !== 'pause' ||
+        !Number.isFinite(saved.keep) ||
+        saved.keep <= 0 ||
+        saved.keep >= t.end - t.start
+      )
+        throw invalid()
+      t.keep = saved.keep
+    }
+  })
+  return {
+    tokens,
+    title: typeof d.title === 'string' && d.title.trim() ? d.title.trim().slice(0, 120) : track.title,
+  }
+}
