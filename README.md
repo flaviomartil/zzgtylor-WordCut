@@ -65,7 +65,7 @@ The default **On device** mode uses multilingual Whisper Tiny in your browser. C
 ### Other ways to import
 
 - **Gemini** uses a [Google AI Studio key](https://aistudio.google.com/apikey) and [Gemini Transcribe 1](https://aistudio.google.com/docs/transcribe). Confirm the upload to send audio to Google. WordCut extracts a video’s audio locally. This path accepts up to eight hours and requests speaker identification for recordings up to 15 minutes.
-- **Project / JSON** accepts a source file and a matching `.wordcut.json` backup or a time-ordered array of words. Try the [English word array](./src/demo-en.json) with [its MP3](./public/demo-en.mp3). Word timings are seconds in the original recording. This path skips model downloads.
+- **Project / JSON** accepts a source file and a matching `.wordcut.json` backup or a time-ordered array of words. Try the [English word array](./src/demo-en.json) with [its MP3](./public/demo-en.mp3). Word timings are seconds in the original recording. This path skips model downloads. See the [bilingual word-level JSON guide](./docs/import-word-json.md) for a full walkthrough, including seconds versus milliseconds and the difference from a saved project.
 
 ```json
 [
@@ -183,7 +183,7 @@ Can you test a short timeline in your video editor, or share a case where a fill
 3. 保留默认勾选的「转写后预览智能粗剪」，就能在转写完成时直接查看建议。先听效果，再勾选要应用的修改。想手动剪时，关闭预览即可。
 4. 导入视频后选「导出 → MP4」。浏览器需要能解码原片并通过 WebCodecs 编码 H.264，音频采用 AAC。默认最高 1080p，不会放大小画面。也可选 720p 或设备支持的原始分辨率。字幕单独导出。
 
-本地转写按一位说话人处理，有时会输出繁体字或把几个汉字合成一个词。识别失败时不会自动改用 Gemini。已有多人逐词时间戳时，将原片与 JSON 一起导入即可跳过模型下载。也可以选择 Gemini，输入自己的密钥并确认上传音轨。该模式支持最长 8 小时的素材，仅对不超过 15 分钟的录音请求说话人识别。
+本地转写按一位说话人处理，有时会输出繁体字或把几个汉字合成一个词。识别失败时不会自动改用 Gemini。已有多人逐词时间戳时，将原片与 JSON 一起导入即可跳过模型下载，详细步骤见[逐词 JSON 导入指南](./docs/import-word-json.md)。也可以选择 Gemini，输入自己的密钥并确认上传音轨。该模式支持最长 8 小时的素材，仅对不超过 15 分钟的录音请求说话人识别。
 
 ### 一键智能粗剪
 
