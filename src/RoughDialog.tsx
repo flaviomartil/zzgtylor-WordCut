@@ -309,6 +309,7 @@ export function RoughDialog({
                     </span>
                   </label>
                   <button
+                    disabled={busy}
                     aria-label={tr('试听此处 ', 'Play here ') + fmt(tokens[r.start].start, true)}
                     onClick={() => jump(r)}
                   >
@@ -324,14 +325,15 @@ export function RoughDialog({
       {started && (
         <div className="rough-play">
           <div>
-            <button aria-pressed={before} onClick={() => flip(true)}>
+            <button disabled={busy} aria-pressed={before} onClick={() => flip(true)}>
               {tr('剪前', 'Before')}
             </button>
-            <button aria-pressed={!before} onClick={() => flip(false)}>
+            <button disabled={busy} aria-pressed={!before} onClick={() => flip(false)}>
               {tr('剪后', 'After')}
             </button>
           </div>
           <input
+            disabled={busy}
             aria-label={tr('试听进度', 'Preview position')}
             type="range"
             min={0}
