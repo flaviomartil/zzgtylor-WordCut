@@ -16,6 +16,8 @@ import {
 import { Transcript, bounds, span, type Sel } from './Transcript'
 import { Timeline } from './Timeline'
 import { Tools } from './Tools'
+import { RoughDialog, type RoughOptions } from './RoughDialog'
+
 import { initial, edit, buildPlan, lastBefore, transcript, fmt } from './edl'
 import {
   KeyDialog,
@@ -30,6 +32,7 @@ import {
 import { usePlayer } from './player'
 import './style.css'
 import './v2.css'
+import './rough.css'
 import { tr, language, setLanguage, type Language } from './i18n'
 import { ExportDialog } from './ExportDialog'
 import { Modal } from './Modal'
@@ -64,6 +67,13 @@ function Editor({
   const [locale, setLocale] = useState(language)
   const [speaker, setSpeaker] = useState('')
   const [suggestions, setSuggestions] = useState<Suggestion[]>([])
+  const [roughOptions, setRoughOptions] = useState<RoughOptions>()
+  function startRough(options: RoughOptions) {
+    setHighlights(null)
+    setToast('')
+    setRoughOptions(options)
+    open('rough')
+  }
   const [notes, setNotes] = useState<string | null>(null)
   const [jump, setJump] = useState<{ idx: number } | null>(null)
   const { tokens } = history
@@ -462,6 +472,7 @@ function Editor({
           openHelp={() => open('help')}
         />
         <Tools
+          rough={startRough}
           shorten={shorten}
           ai={open}
           sample={!!preset}
@@ -536,6 +547,27 @@ function Editor({
             </button>
           </div>
         </Modal>
+      )}
+      {modal === 'rough' && roughOptions && (
+        <RoughDialog
+          options={roughOptions}
+          current={edited}
+          history={history}
+          track={track}
+          demo={!!preset}
+          initialSuggestions={preset?.suggestions ?? suggestions}
+          close={close}
+          apply={(action, count) => {
+            p.pause()
+            setSel(null)
+            setOriginal(false)
+            setSuggestions([])
+            setDirty(true)
+            dispatch(action)
+            close()
+            notify(tr(`已应用 ${count} 处粗剪，可一次撤销`, `Applied ${count} changes. Undo in one step.`))
+          }}
+        />
       )}
       {modal === 'drafts' && <DraftDialog currentId={drafts.id} close={close} load={load} />}
       {(modal === 'retakes' || modal === 'notes') && (

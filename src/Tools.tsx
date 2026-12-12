@@ -9,7 +9,7 @@ import {
   ListMusic,
   Check,
   RotateCcw,
-  SlidersHorizontal,
+  ArrowUpRight,
   ScanText,
 } from 'lucide-react'
 import { defaultFillers, fillerWords, fillerKey, type Token, type Plan, fmt } from './edl'
@@ -17,6 +17,7 @@ import { tr } from './i18n'
 import { slider } from './Timeline'
 import type { Suggestion } from './ai'
 interface Props {
+  rough: (options: { threshold: number; keep: number; fillers: string[] }) => void
   preview: (v: Set<number> | null) => void
   tokens: Token[]
   duration: number
@@ -31,6 +32,7 @@ interface Props {
   review: (s: Suggestion, action: 'jump' | 'apply' | 'dismiss') => void
 }
 export function Tools({
+  rough,
   preview,
   tokens,
   duration,
@@ -106,8 +108,10 @@ export function Tools({
       <aside className={opened ? 'opened' : ''} aria-label={tr('快捷剪辑', 'Quick edits')}>
         <div className="tools-in">
           <div className="side-title">
-            <SlidersHorizontal size={18} />
-            <h2>{tr('快捷剪辑', 'Quick edits')}</h2>
+            <button className="rough-start" onClick={() => rough({ threshold, keep, fillers: enabled })}>
+              <Sparkles size={17} /> {tr('AI Rough Cut · 一键智能粗剪', 'AI Rough Cut')}
+              <ArrowUpRight size={17} />
+            </button>
             <button className="icon mobile-tools" onClick={close} aria-label={tr('关闭', 'Close')}>
               <X />
             </button>

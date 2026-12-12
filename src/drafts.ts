@@ -180,12 +180,35 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
       throw damaged()
     if (!t.protected) t.keep = keep
   }
+  function validRough(p: Extract<Patch, { type: 'rough' }>) {
+    if (
+      !Array.isArray(p.gaps) ||
+      !Array.isArray(p.prior) ||
+      p.gaps.length !== p.prior.length ||
+      !Number.isFinite(p.keep) ||
+      p.keep <= 0
+    )
+      return false
+    const unique = new Set([...p.indices, ...p.gaps])
+    if (unique.size !== p.indices.length + p.gaps.length) return false
+    return p.gaps.every((i, j) => {
+      const t = tokens[i]
+      const prior = p.prior[j]
+      return (
+        Number.isInteger(i) &&
+        t?.kind === 'pause' &&
+        p.keep < t.end - t.start &&
+        (prior === null || (Number.isFinite(prior) && prior > p.keep && prior < t.end - t.start))
+      )
+    })
+  }
   function valid(p: Patch) {
     return (
       p &&
       Array.isArray(p.indices) &&
       p.indices.every((i) => Number.isInteger(i) && tokens[i]) &&
       (p.type === 'toggle' ||
+        (p.type === 'rough' && validRough(p)) ||
         (p.type === 'rename' && typeof p.from === 'string' && typeof p.to === 'string') ||
         (p.type === 'shorten' &&
           Number.isFinite(p.keep) &&

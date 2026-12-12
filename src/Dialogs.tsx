@@ -27,7 +27,17 @@ export type Project = {
   unsaved?: boolean
 }
 export type DialogName =
-  'import' | 'export' | 'key' | 'rename' | 'help' | 'speaker' | 'drafts' | 'retakes' | 'notes' | 'tail'
+  | 'import'
+  | 'export'
+  | 'key'
+  | 'rename'
+  | 'help'
+  | 'speaker'
+  | 'drafts'
+  | 'retakes'
+  | 'notes'
+  | 'tail'
+  | 'rough'
 const KEY = 'wordcut:gemini-key'
 export const readKey = () => {
   try {
@@ -223,7 +233,7 @@ export function Help({ close }: { close: () => void }) {
         <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
           {tr('开源许可', 'Licenses')}
         </a>
-        <span>WordCut · v0.2.1</span>
+        <span>WordCut · v0.3.0</span>
       </div>
     </Modal>
   )

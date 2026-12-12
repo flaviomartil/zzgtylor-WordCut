@@ -127,10 +127,12 @@ export function needsSpace(left: string, right: string) {
 }
 
 export function transcript(tokens: readonly Token[]) {
-  return paragraphs(tokens)
+  // Discarded takes must not contribute to the clean transcript's line breaks.
+  const retained = tokens.filter((t) => !t.deleted)
+  return paragraphs(retained)
     .map((row) => {
-      const body = tokens.slice(row.first, row.last + 1).reduce((s, t) => {
-        if (t.deleted || t.kind !== 'word') return s
+      const body = retained.slice(row.first, row.last + 1).reduce((s, t) => {
+        if (t.kind !== 'word') return s
         return s + (needsSpace(s, t.text) ? ' ' : '') + t.text
       }, '')
       return body ? row.speaker + tr('　', ': ') + body : ''
@@ -219,12 +221,17 @@ export function editedAt(plan: Plan, source: number) {
 
 // Each patch stores just the fields that changed. Renaming by recorded
 // indices makes undo unambiguous even when two speakers share a display name.
+// A rough cut stores just the newly removed tokens and shortened gaps. Keeping
+// both in one patch also makes one undo step survive a draft round trip.
+type RoughCut = { type: 'rough'; indices: number[]; gaps: number[]; keep: number }
 export type Patch =
+  | (RoughCut & { prior: (number | null)[] })
   | { type: 'toggle'; indices: number[] }
   | { type: 'shorten'; indices: number[]; keep: number; prior: (number | null)[] }
   | { type: 'rename'; indices: number[]; from: string; to: string }
 export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[] }
 export type Edit =
+  | RoughCut
   | { type: 'reset'; tokens: Token[] }
   | { type: 'toggle'; indices: number[] }
   | { type: 'shorten'; indices: number[]; keep: number }
@@ -251,6 +258,27 @@ function patchFor(
     return indices.length ? { type: 'rename', indices, from, to } : null
   }
   const selected = Array.from(new Set(action.indices)).filter((i) => tokens[i] && !tokens[i].protected)
+  if (action.type === 'rough') {
+    const { keep } = action
+    if (!Number.isFinite(keep) || keep <= 0) return null
+    const indices = selected.filter((i) => !tokens[i].deleted && tokens[i].keep === undefined)
+    const removed = new Set(indices)
+    const gaps = [...new Set(action.gaps)].filter((i) => {
+      const t = tokens[i]
+      return (
+        t?.kind === 'pause' &&
+        !t.deleted &&
+        !t.protected &&
+        !removed.has(i) &&
+        keep + epsilon < (t.keep ?? t.end - t.start)
+      )
+    })
+    if (!indices.length && !gaps.length) return null
+    // Never accept a stale or malformed proposal that removes every remaining word.
+    if (indices.length && !tokens.some((t, i) => t.kind === 'word' && !t.deleted && !removed.has(i)))
+      return null
+    return { type: 'rough', indices, gaps, keep, prior: gaps.map((i) => tokens[i].keep ?? null) }
+  }
   if (action.type === 'shorten') {
     const keep = action.keep
     if (!Number.isFinite(keep) || keep < 0) return null
@@ -294,6 +322,15 @@ export function edit(h: History, action: Edit): History {
     redo = []
   }
   const tokens = h.tokens.slice()
+  function setGap(i: number, keep: number | null) {
+    const t = tokens[i]
+    if (t?.kind !== 'pause' || t.protected) return
+    tokens[i] = { ...t }
+    if (!keep) delete tokens[i].keep
+    else tokens[i].keep = keep
+  }
+  if (patch.type === 'rough')
+    patch.gaps.forEach((i, j) => setGap(i, backwards ? patch.prior[j] : patch.keep))
   patch.indices.forEach((i, j) => {
     const t = tokens[i]
     if (!t) return
@@ -301,12 +338,8 @@ export function edit(h: History, action: Edit): History {
       tokens[i] = { ...t, speaker: backwards ? patch.from : patch.to }
     } else if (!t.protected) {
       if (patch.type === 'toggle') tokens[i] = { ...t, deleted: !t.deleted }
-      else {
-        const keep = backwards ? patch.prior[j] : patch.keep
-        tokens[i] = { ...t }
-        if (!keep) delete tokens[i].keep
-        else tokens[i].keep = keep
-      }
+      else if (patch.type === 'rough') tokens[i] = { ...t, deleted: !backwards }
+      else setGap(i, backwards ? patch.prior[j] : patch.keep)
     }
   })
   return { tokens, undo, redo }

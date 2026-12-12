@@ -1,0 +1,19 @@
+# Which editor fits your recording?
+
+Suppose you have a single-camera interview with three false starts. You want to check the cuts by ear, send the producer a clean transcript and deliver either a finished video or an editable timeline.
+
+| Editor | Getting a transcript | Reviewing a rough cut | Finished MP4 | Editable handoff |
+| --- | --- | --- | --- | --- |
+| **WordCut** | Import [word timestamps](../README.md#your-own-recording) with the original for local editing without a key. Automatic transcription sends audio to Gemini with your own key. | Preview proposed cuts, exclude individual changes and apply the rest together. Local rules cover repeats, fillers and long gaps. Gemini can suggest retakes. | No. Preview audio and export WAV or MP3 plus SRT or WebVTT. | [FCPXML 1.10 or FCP 7 XML](../README.md#export-and-relink) references a single original. Keep it for relinking. |
+| **Descript** | [Upload media](https://help.descript.com/getting-started/import-overview) for built-in transcription. Projects use [cloud storage](https://help.descript.com/getting-started/descript-system-requirements). | [Remove retakes and fillers](https://www.descript.com/features). [Preview a gap](https://help.descript.com/script-editing/shorten-word-gaps) in context and shorten one or all. | [Yes](https://help.descript.com/export-and-share/video-gif) | [Timeline exports](https://help.descript.com/export-and-share/timeline-exports) include Premiere XML, FCPXML and AAF on eligible plans. |
+| **Adobe Premiere** | [Speech to Text](https://www.adobe.com/products/premiere/speech-to-text.html) works offline once the language pack is installed. | Delete [individual or all matching fillers and pauses](https://helpx.adobe.com/premiere/desktop/edit-projects/edit-video-using-text-based-editing/detect-and-delete-pauses-in-transcripts.html). [AI Assistant](https://helpx.adobe.com/premiere/desktop/premiere-ai-assistant/overview.html) can assemble a sequence for review using Firefly credits. | [Yes](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-video-and-audio-files.html) | Continue in the Premiere sequence or export [Final Cut Pro 7 XML](https://helpx.adobe.com/premiere/desktop/render-and-export/export-files/export-a-project-as-a-final-cut-pro-xml-file.html). Some effects do not transfer. |
+| **Kdenlive** | Set up [speech recognition dependencies](https://docs.kdenlive.org/en/getting_started/configure_kdenlive/configuration_plugins.html) and a local Vosk or Whisper model. | [Select passages](https://docs.kdenlive.org/en/effects_and_filters/speech_to_text.html) to create clips. Vosk detects silent spans for individual or bulk removal. Automatic retake selection is not documented there. | [Yes](https://docs.kdenlive.org/en/exporting/render.html) | Import or export [OpenTimelineIO](https://docs.kdenlive.org/en/user_interface/menu/file_menu.html) for compatible editors. |
+
+## Before committing to a long edit
+
+- **Private audio.** If you already have word timings, WordCut can edit locally. If you need to transcribe offline, consider Premiere with the right language pack or Kdenlive with a local model. The WordCut demo uses preset AI results when no key is configured.
+- **Picture and sound.** WordCut rounds XML cuts to video frames and assumes a constant frame rate and zero starting timecode. Check sync near both ends after relinking. To keep the preview crossfades, place the exported WAV at zero and mute the original audio. For recordings of an hour or more, WordCut renders 24 kHz mono audio.
+
+**中文速览**　已有逐词时间戳时，WordCut 可以在本地试剪并导出音频、字幕和剪辑时间轴。需要在同一款软件里剪画面并直接导出 MP4，可考虑 Descript、Premiere 或 Kdenlive。用 XML 回链时，先拿短片检查首尾同步和剪口听感。
+
+Reviewed 12 December 2026 against WordCut's source and the linked vendor manuals. This comparison covers documented workflows. We have not benchmarked accuracy or speed across products or verified every timeline import in a desktop editor.

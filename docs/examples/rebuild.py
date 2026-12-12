@@ -1,0 +1,116 @@
+"""Regenerate the fixture from the WordCut source tree and verify the cuts."""
+from fractions import Fraction
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import subprocess as sp
+import sys
+import xml.etree.ElementTree as ET
+
+import numpy as np
+
+HERE = Path("public/examples")
+SOURCE = HERE / "before.mp4"
+AFTER = HERE / "after.mp4"
+FF = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
+CODEC = [
+    "-c:v", "libx264", "-threads", "4", "-preset", "medium",
+    "-crf", "27", "-tune", "animation", "-g", "250", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-ar", "48000", "-b:a", "64k", "-movflags", "+faststart",
+]
+
+
+def illustrate():
+    draw = [sys.executable, "docs/examples/illustrate.py"]
+    with sp.Popen(draw, stdout=sp.PIPE) as proc:
+        sp.run(FF + [
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "960x540", "-r", "25",
+            "-i", "-", "-i", "public/demo-en.mp3", "-map", "0:v", "-map", "1:a",
+            "-t", "30", *CODEC, SOURCE,
+        ], stdin=proc.stdout, check=True)
+        assert proc.wait() == 0
+
+
+def spans():
+    # Minimal parser for this project's own exported 25 fps, one-source timeline.
+    def frames(seconds):
+        value = Fraction(seconds.removesuffix("s")) * 25
+        assert value.denominator == 1
+        return int(value)
+
+    xml = ET.parse(HERE / "after.fcpxml")
+    assert xml.find(".//media-rep").attrib["src"] == "file:///" + SOURCE.name
+    assert xml.find(".//format").attrib["frameDuration"] == "1/25s"
+    rows = []
+    output_frame = 0
+    for clip in xml.findall(".//spine/asset-clip"):
+        start = frames(clip.attrib["start"])
+        length = frames(clip.attrib["duration"])
+        offset = frames(clip.attrib["offset"])
+        assert offset == output_frame and 0 <= start < start + length <= 750
+        output_frame += length
+        rows.append((start, start + length, offset, output_frame))
+    assert output_frame == frames(xml.find(".//sequence").attrib["duration"]) == 559
+
+    # Independently compare the legacy interchange file, including its audio track.
+    fcp7 = ET.parse(HERE / "after.xml")
+    for kind in ("audio", "video"):
+        items = fcp7.findall(f".//media/{kind}/track/clipitem")
+        assert rows == [tuple(int(item.findtext(k)) for k in ("in", "out", "start", "end"))
+                        for item in items]
+    print("Source in/out and output in/out, exclusive ends", rows)
+    return rows
+
+
+def conform(rows, wav):
+    # Decode the MP4, keep exactly the frames from FCPXML, and use the WordCut mix.
+    ranges = "+".join(f"between(n,{a},{b-1})" for a, b, _, _ in rows)
+    sp.run(FF + ["-i", SOURCE, "-i", wav, "-map", "0:v", "-map", "1:a",
+                 "-vf", f"select='{ranges}',settb=1/25,setpts=N", "-r", "25", "-fps_mode", "cfr", *CODEC, AFTER], check=True)
+
+
+def timing(path, count):
+    streams = json.loads(sp.check_output([
+        "ffprobe", "-v", "error", "-show_streams", "-of", "json", path
+    ]))["streams"]
+    video, audio = streams
+    assert video["codec_name"] == "h264" and video["avg_frame_rate"] == "25/1"
+    assert int(video["nb_frames"]) == count and float(video["duration"]) == count / 25
+    assert audio["codec_name"] == "aac" and audio["sample_rate"] == "48000"
+    assert abs(float(audio["duration"]) - count / 25) < 1 / 25
+    assert float(video["start_time"]) == float(audio["start_time"]) == 0
+
+
+def timecodes(path):
+    # The visible source counter in the lower left panel changes every frame.
+    pixels = sp.check_output(FF + [
+        "-i", path, "-vf", "crop=100:30:354:448,format=gray", "-f", "rawvideo", "-"
+    ])
+    return np.frombuffer(pixels, np.uint8).reshape(-1, 3000).astype(np.int16)
+
+
+def verify(rows):
+    timing(SOURCE, 750)
+    timing(AFTER, 559)
+    source = timecodes(SOURCE)
+    actual = timecodes(AFTER)
+    expected = np.concatenate([np.arange(a, b) for a, b, _, _ in rows])
+    # Match against every source timecode by normalized pixel correlation.
+    def normalized(v):
+        v = v.astype(np.float32)
+        v -= v.mean(axis=1, keepdims=True)
+        return v / np.linalg.norm(v, axis=1, keepdims=True)
+    found = np.argmax(normalized(actual) @ normalized(source).T, axis=1)
+    assert np.array_equal(found, expected), np.flatnonzero(found != expected)
+    print("Verified both XML files and all", len(found), "retained timecodes.")
+
+
+if __name__ == "__main__":
+    HERE.mkdir(exist_ok=True)
+    with TemporaryDirectory() as temp:
+        sp.run(["node", "--import", "tsx", "docs/examples/export.mjs", temp], check=True)
+        if "--reuse-video" not in sys.argv:
+            illustrate()
+        rows = spans()
+        conform(rows, Path(temp) / "edited.wav")
+        verify(rows)

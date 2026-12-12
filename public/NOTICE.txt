@@ -1,4 +1,4 @@
-WordCut 0.2.1
+WordCut 0.3.0
 
 MIT License
 
@@ -299,3 +299,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Human speech example in voice/
+The WAVs and timing data are adapted from LibriSpeech, OpenSLR 12, sample 1272-128104-0003.
+John Rose reads Oscar Wilde for LibriVox. Corpus by Vassil Panayotov with Daniel Povey.
+Source https://www.openslr.org/12 · CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Changes include resampling, local word alignment, removing two words and crossfading the splice.
+See https://github.com/zzgtylor/WordCut/blob/main/docs/listening.md for attribution and method.

@@ -2,13 +2,35 @@
 
 **Delete words from a transcript to cut a podcast or talking-head video.** Hear the edit in your browser, then export the audio, subtitles or a timeline for your video editor.
 
-**[Try the demo ↗](https://zzgtylor.github.io/WordCut/)** · [中文说明](#中文说明) · [Run locally](#run-locally) · [Export formats](#export-and-relink) · [Contribute](./CONTRIBUTING.md)
+**[Try the demo ↗](https://zzgtylor.github.io/WordCut/)** · [Listen to a real voice](https://zzgtylor.github.io/WordCut/voice/) · [Watch before & after](https://zzgtylor.github.io/WordCut/examples/) · [中文说明](#中文说明)
+
+[Run locally](#run-locally) · [Compare editors](./docs/comparison.md) · [Test results](./docs/benchmarks.md) · [Roadmap](./ROADMAP.md) · [Contribute](./CONTRIBUTING.md)
 
 [![In 15 seconds, watch a false start disappear, three pauses shrink and the edited captions export to SRT.](./docs/wordcut-15s.gif)](https://zzgtylor.github.io/WordCut/)
 
 > **Sam**　~~Well, um, I found a bakery last Friday. Wait, let me start over.~~ I found a bakery last spring, and there's a cat who waits in line.
 
 [Original MP3 · 30.0 s](./public/demo-en.mp3) → [Edited MP3 · 22.4 s](./docs/after.mp3) · [Read the matching subtitles](./docs/after.srt)
+
+## Try AI Rough Cut
+
+Open the English sample and click **AI Rough Cut** at the top of Quick edits. WordCut finds **one discarded take, one filler and three long pauses**. The proposed edit takes the 30-second recording down to **22.7 seconds**. It keeps “Well,” at the beginning of Sam’s answer. The manual edit above removes it too.
+
+- **Preview cut** plays the proposed timeline. Switch between **Before** and **After** at the same source position.
+- **Review edits** lets you audition a join, restore individual words or deselect a whole category. The estimate follows your selection.
+- **Apply all** commits the selected changes. One undo restores the previous edit. Closing the dialog leaves the project untouched.
+
+The first pass runs locally using conservative phrase matching and your selected fillers and pause settings. When a key is configured, **Check with Gemini** optionally sends the retained words and indices to Google for a second pass. It can incur charges. Review the results, especially deliberate repetition.
+
+## Check the results
+
+| Example | What to check |
+| --- | --- |
+| [Human speech · 9.90 → 9.07 s](https://zzgtylor.github.io/WordCut/voice/) | Hear how deleting “after all” affects the next breath. [WAVs, word timings and project](./docs/listening.md) |
+| [Illustrated interview · 30.00 → 22.37 s](https://zzgtylor.github.io/WordCut/examples/) | Compare two MP4s with synthetic dialogue. FFmpeg rebuilt the picture from the manual WordCut timeline. [559 frames checked](./docs/case-study.md) |
+| [Long WAV benchmarks](./docs/benchmarks.md) | 1, 3 and 8 hours of generated PCM processed on disk in Node. Includes scripts and memory measurements. |
+
+The [roadmap](./ROADMAP.md) tracks remaining checks for live transcription, long browser sessions, desktop relinking, false positives and listening quality.
 
 ## Make your first cut
 
@@ -91,11 +113,24 @@ git archive --format=zip --prefix=WordCut/ -o ../WordCut-source.zip HEAD
 
 The tests use simulated Gemini responses and local fixtures. See [third-party notices and synthetic voice credits](./public/NOTICE.txt).
 
+## How WordCut compares
+
+| Editor | Transcription path | Video delivery |
+| --- | --- | --- |
+| WordCut | Local word JSON or your Gemini key | FCPXML or FCP 7 XML plus audio and captions. Render video in another editor. |
+| Descript | Built-in transcription of uploaded media | MP4 and timeline exports on eligible plans |
+| Adobe Premiere | Offline with installed language packs | MP4 or continue in the Premiere sequence |
+| Kdenlive | Local Vosk or Whisper after setup | MP4 and OpenTimelineIO interchange |
+
+[Review methods, limitations and links to each product’s documentation](./docs/comparison.md)
+
 ## Help improve WordCut
+
+[Public roadmap](./ROADMAP.md) · [Good first issues](https://github.com/zzgtylor/WordCut/labels/good%20first%20issue) · [Help wanted](https://github.com/zzgtylor/WordCut/labels/help%20wanted)
 
 Can you test a short timeline in your video editor, or share a case where a filler word changes the meaning of a sentence? [See the contribution guide](./CONTRIBUTING.md) for small, reproducible examples. Please keep private recordings and API keys out of public issues.
 
-[MIT license](./LICENSE) · [Third-party notices](./public/NOTICE.txt)
+[MIT license for the code](./LICENSE) · [Third-party notices](./public/NOTICE.txt). The human reading and its word timings in `public/voice/` are [LibriSpeech under CC BY 4.0](./docs/listening.md#source-and-license).
 
 ## 中文说明
 
@@ -104,6 +139,14 @@ Can you test a short timeline in your video editor, or share a case where a fill
 **[打开在线示例](https://zzgtylor.github.io/WordCut/)** · [英文原音 30.0 秒](./public/demo-en.mp3) → [剪后 22.4 秒](./docs/after.mp3) · [配套字幕](./docs/after.srt)
 
 想复现上面的动图，打开「导入 → 英文示例」，从 “Well” 拖选到 “start over.”，按退格键，再把三处长停顿缩到 0.3 秒。按空格试听，切换「原音」和「剪辑版」对比。全程无需注册或填写密钥。
+
+### 一键智能粗剪
+
+打开英文示例，点击右上方的 **AI Rough Cut · 一键智能粗剪**。小屏幕请先打开「快捷剪辑」。首轮在本机查找重复表达、已勾选的语气词和长停顿，使用当前停顿阈值和保留时长。可以切换剪前、剪后，检查每处修改，取消部分建议后再应用。整批修改只需一次撤销。已配置密钥时，可另选「用 Gemini 补查重录」，此时才会发送保留文字与编号，调用可能产生费用。
+
+英文示例默认粗剪剩 22.7 秒，保留开头的 “Well,”。上方动图按手动方式多删了这个词，得到 22.4 秒。两者均可复现。
+
+[真人剪口对听](https://zzgtylor.github.io/WordCut/voice/) · [视频剪前剪后](https://zzgtylor.github.io/WordCut/examples/) · [功能对比](./docs/comparison.md) · [长文件测试](./docs/benchmarks.md) · [公开路线图](./ROADMAP.md)
 
 ### 本地启动与试剪
 

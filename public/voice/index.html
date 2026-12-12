@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WordCut · Listen to a real edit | 真人剪口试听</title>
+  <meta name="description" content="Hear a human audiobook reading before and after a two-word cut. Download both WAVs, the word timings and the editable WordCut project.">
+  <link rel="icon" href="../brand.svg">
+  <style>
+    *{box-sizing:border-box}
+    :root{color-scheme:light;--ink:#1b1b2a;--muted:#575970;--violet:#5940d5;--line:#dedeea;--wash:#f6f5fa}
+    body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+    [lang="en"] [lang="zh"],[lang="zh"] [lang="en"]{display:none}
+    a{color:var(--violet);text-underline-offset:.2em}
+    :focus-visible{outline:3px solid #e26e30;outline-offset:3px}
+    nav,main{max-width:940px;margin:auto;padding:0 24px}
+    nav{display:flex;align-items:center;justify-content:space-between;padding-top:24px}
+    nav a{display:inline-flex;gap:9px;align-items:center;font-size:20px;letter-spacing:-.04em;font-weight:800;color:var(--ink);text-decoration:none}
+    button{border:1px solid var(--line);border-radius:10px;background:white;color:var(--ink);font:inherit;font-weight:600;font-size:14px;padding:8px 14px;cursor:pointer}
+    header{margin:44px 0 24px}
+    h1{font-size:clamp(31px,5.5vw,52px);line-height:1.14;letter-spacing:-.045em;margin:9px 0 16px}
+    header p,section p{margin:0;color:var(--muted)}
+    small{color:var(--violet);font-weight:700;letter-spacing:.08em;font-size:12px;text-transform:uppercase}
+    blockquote{margin:20px 0;font-size:clamp(21px,3.7vw,29px);font-weight:550;letter-spacing:-.024em}
+    del{color:#ac4025;background:#fce5dc;text-decoration-thickness:2px;border-radius:4px;padding:0 4px}
+    section{display:grid;grid-template-columns:repeat(2, minmax(0,1fr));gap:16px}
+    article{padding:22px;border:1px solid var(--line);border-radius:18px;background:white;min-width:0}
+    article>div{display:flex;justify-content:space-between;align-items:center;gap:6px}
+    h2{font-size:19px;margin:0}
+    .duration{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+    .play{width:100%;display:flex;align-items:center;justify-content:center;gap:7px;color:var(--violet);background:#f0edff;border:none;min-height:44px}
+    article:last-child .play{background:var(--violet);color:white}
+    button:hover{filter:brightness(.96)}
+    audio{display:block;width:100%;margin-top:14px;height:44px}
+    .wave{width:100%;display:block;height:74px;margin:13px 0}
+    .downloads{display:flex;flex-wrap:wrap;gap:10px 22px;margin:20px 0;font-size:14px;font-weight:600}
+    footer{border-top:1px solid var(--line);margin:24px 0 42px;padding-top:18px;font-size:14px;color:var(--muted)}
+    footer p{margin:0 0 12px}
+    @media(max-width:660px){section{grid-template-columns:1fr}nav,main{padding-inline:16px}header{margin:24px 0 16px}article{padding:15px}.wave{height:48px;margin:7px 0}audio{margin-top:8px}blockquote{line-height:1.35}}
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="../"><img src="../brand.svg" width="32" height="32" alt="">WordCut</a>
+    <button id="language" type="button"><span lang="en">中文</span><span lang="zh">English</span></button>
+  </nav>
+  <main>
+    <header>
+      <small><span lang="en">Listening test · Human narration</span><span lang="zh">剪口试听 · 真人朗读</span></small>
+      <h1><span lang="en">Two words. One cut.</span><span lang="zh">听听删掉两个词的效果</span></h1>
+      <p lang="en">Play A, then B. Listen for the final consonant in “Greek” and the breath before “and”. Both buttons start 1.5 seconds before the cut.</p>
+      <p lang="zh">先听 A，再听 B。留意 “Greek” 的尾音与 “and” 前的呼吸声。两个片段均从剪口前 1.5 秒开始播放。</p>
+      <blockquote>… is really Greek <del>after all</del> and can discover …</blockquote>
+    </header>
+    <section>
+      <article>
+        <div><h2><span lang="en">A · Original</span><span lang="zh">A · 原音</span></h2><span class="duration">9.90 s</span></div>
+        <svg class="wave" aria-hidden="true" viewBox="0 0 336 72" preserveAspectRatio="none">
+          <path stroke="#9287d6" stroke-width="2" d="M1 34v4 M4 32v8 M7 32v8 M10 32v8 M13 33v6 M16 34v4 M19 29v14 M22 9v54 M25 7v58 M28 14v44 M31 24v24 M34 16v40 M37 16v40 M40 21v30 M43 29v14 M46 5v62 M49 9v54 M52 20v32 M55 13v46 M58 13v46 M61 23v26 M64 22v28 M67 20v32 M70 22v28 M73 21v30 M76 18v36 M79 25v22 M82 27v18 M85 22v28 M88 27v18 M91 24v24 M94 27v18 M97 18v36 M100 18v36 M103 28v16 M106 25v22 M109 24v24 M112 26v20 M115 17v38 M118 19v34 M121 23v26 M124 21v30 M127 21v30 M130 26v20 M133 24v24 M136 21v30 M139 20v32 M142 28v16 M145 35v2 M148 29v14 M151 17v38 M154 13v46 M157 18v36 M160 24v24 M190 33v6 M193 31v10 M196 31v10 M199 31v10 M202 31v10 M205 33v6 M208 17v38 M211 15v42 M214 9v54 M217 10v52 M220 16v40 M223 16v40 M226 13v46 M229 12v48 M232 14v44 M235 19v34 M238 15v42 M241 16v40 M244 15v42 M247 31v10 M250 12v48 M253 15v42 M256 19v34 M259 8v56 M262 8v56 M265 19v34 M268 26v20 M271 18v36 M274 20v32 M277 29v14 M280 33v6 M283 29v14 M286 19v34 M289 17v38 M292 19v34 M295 15v42 M298 14v44 M301 15v42 M304 18v36 M307 17v38 M310 17v38 M313 16v40 M316 16v40 M319 23v26 M322 32v8 M325 34v4 M328 35v2 M331 35v2 M334 35v2"/>
+          <path stroke="#d65e36" stroke-width="2" d="M163 16v40 M166 13v46 M169 22v28 M172 19v34 M175 19v34 M178 13v46 M181 13v46 M184 20v32 M187 22v28"/>
+        </svg>
+        <button type="button" class="play" data-until="7.33"><span aria-hidden="true">▶</span><span lang="en">Play A · original phrase</span><span lang="zh">听 A · 原句</span></button>
+        <audio controls preload="metadata" src="before.wav" aria-label="A · Original / 原音"></audio>
+      </article>
+      <article>
+        <div><h2><span lang="en">B · Edited</span><span lang="zh">B · 剪辑后</span></h2><span class="duration">9.07 s</span></div>
+        <svg class="wave" aria-hidden="true" viewBox="0 0 336 72" preserveAspectRatio="none">
+          <path stroke="#9287d6" stroke-width="2" d="M1 34v4 M4 33v6 M7 32v8 M10 32v8 M13 32v8 M16 34v4 M19 33v6 M22 14v44 M25 7v58 M28 7v58 M31 14v44 M34 24v24 M37 16v40 M40 16v40 M43 20v32 M46 30v12 M49 5v62 M52 9v54 M55 16v40 M58 20v32 M61 13v46 M64 26v20 M67 23v26 M70 22v28 M73 20v32 M76 22v28 M79 27v18 M82 18v36 M85 21v30 M88 25v22 M91 22v28 M94 22v28 M97 24v24 M100 24v24 M103 26v20 M106 18v36 M109 18v36 M112 30v12 M115 25v22 M118 24v24 M121 31v10 M124 19v34 M127 17v38 M130 28v16 M133 21v30 M136 21v30 M139 21v30 M142 28v16 M145 24v24 M148 22v28 M151 20v32 M154 26v20 M157 34v4 M160 31v10 M163 17v38 M166 15v42 M169 13v46 M172 19v34 M175 24v24 M178 31v10 M181 31v10 M184 31v10 M187 31v10 M190 31v10 M193 34v4 M196 20v32 M199 15v42 M202 9v54 M205 10v52 M208 14v44 M211 16v40 M214 13v46 M217 12v48 M220 12v48 M223 14v44 M226 21v30 M229 15v42 M232 16v40 M235 15v42 M238 31v10 M241 16v40 M244 12v48 M247 23v26 M250 19v34 M253 8v56 M256 16v40 M259 19v34 M262 26v20 M265 18v36 M268 18v36 M271 29v14 M274 31v10 M277 32v8 M280 26v20 M283 17v38 M286 17v38 M289 18v36 M292 14v44 M295 23v26 M298 15v42 M301 18v36 M304 17v38 M307 17v38 M310 16v40 M313 16v40 M316 20v32 M319 30v12 M322 33v6 M325 34v4 M328 35v2 M331 35v2 M334 35v2"/>
+          <path stroke="#4830c4" stroke-width="2" d="M175.96 1v70"/>
+        </svg>
+        <button type="button" class="play" data-until="6.50"><span aria-hidden="true">▶</span><span lang="en">Play B · edited phrase</span><span lang="zh">听 B · 剪辑版</span></button>
+        <audio controls preload="metadata" src="after.wav" aria-label="B · Edited / 剪辑后"></audio>
+      </article>
+    </section>
+    <div class="downloads">
+      <a download href="before.wav"><span lang="en">Original WAV</span><span lang="zh">原始 WAV</span></a>
+      <a download href="after.wav"><span lang="en">Edited WAV</span><span lang="zh">剪后 WAV</span></a>
+      <a download href="words.json"><span lang="en">Word timings</span><span lang="zh">逐词时间戳</span></a>
+      <a download href="edit.json"><span lang="en">Edited project</span><span lang="zh">剪辑工程</span></a>
+    </div>
+    <p lang="en">To inspect the edit, <a href="../">open WordCut</a> and import the original WAV together with the edited project. Select “after all” and press Backspace to restore the words.</p>
+    <p lang="zh">想查看剪点，请在<a href="../">字剪</a>中同时导入原始 WAV 与剪辑工程。选中 “after all” 并按退格键，即可恢复这两个词。</p>
+    <footer>
+      <p lang="en">The orange bars mark the 0.83 seconds removed by hand. The violet line marks the edit. The 0.48-second pause remains. See the <a href="https://github.com/zzgtylor/WordCut/blob/main/docs/listening.md">measurements and method</a>.</p>
+      <p lang="zh">橙色波形表示手动删去的 0.83 秒，紫线表示剪口。保留了原有的 0.48 秒停顿。查看<a href="https://github.com/zzgtylor/WordCut/blob/main/docs/listening.md">测量数据与复现步骤</a>。</p>
+      <p>Oscar Wilde · <a href="https://librivox.org/reviews-by-oscar-wilde/">A 'Jolly' Art Critic</a> · John Rose / LibriVox. <a href="https://www.openslr.org/12">LibriSpeech ASR corpus</a> · Vassil Panayotov with Daniel Povey · 1272-128104-0003 · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. <span lang="en">Resampled to 24 kHz. B removes two words with a crossfade.</span><span lang="zh">重采样至 24 kHz。B 删除两个词并交叉淡化。</span></p>
+    </footer>
+  </main>
+  <script>
+    const root = document.documentElement
+    root.lang = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+    document.getElementById('language').onclick = () => root.lang = root.lang === 'zh' ? 'en' : 'zh'
+    const players = [...document.querySelectorAll('audio')]
+    for (const player of players) {
+      let stopAt = Infinity
+      const button = player.closest('article').querySelector('.play')
+      player.addEventListener('play', () => {
+        for (const other of players) if (other !== player) other.pause()
+      })
+      player.addEventListener('pause', () => stopAt = Infinity)
+      player.addEventListener('timeupdate', () => {
+        if (player.currentTime >= stopAt) player.pause()
+      })
+      button.addEventListener('click', async () => {
+        player.currentTime = 3.25
+        stopAt = Number(button.dataset.until)
+        try { await player.play() } catch { stopAt = Infinity; player.focus() }
+      })
+    }
+  </script>
+</body>
+</html>

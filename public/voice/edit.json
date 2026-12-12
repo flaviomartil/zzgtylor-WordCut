@@ -1,0 +1,228 @@
+{
+  "format": "wordcut-edl",
+  "version": 2,
+  "title": "After all · LibriSpeech 1272-128104-0003",
+  "audio": {
+    "name": "before.wav",
+    "sha256": "57e6e195c42a0b366e9a81b957a777be00e00e28fbbd2659004d284fb28fab31",
+    "duration": 9.9
+  },
+  "tokens": [
+    {
+      "kind": "pause",
+      "text": "",
+      "speaker": "John Rose",
+      "start": 0,
+      "end": 0.5,
+      "deleted": false
+    },
+    {
+      "text": "He",
+      "start": 0.5,
+      "end": 0.68,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "has",
+      "start": 0.68,
+      "end": 0.88,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "grave",
+      "start": 0.88,
+      "end": 1.23,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "doubts",
+      "start": 1.23,
+      "end": 1.69,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "whether",
+      "start": 1.69,
+      "end": 2.18,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "Sir",
+      "start": 2.18,
+      "end": 2.37,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "Frederick",
+      "start": 2.37,
+      "end": 2.76,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "Leighton's",
+      "start": 2.76,
+      "end": 3.24,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "work",
+      "start": 3.24,
+      "end": 3.57,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "is",
+      "start": 3.57,
+      "end": 3.84,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "really",
+      "start": 3.84,
+      "end": 4.37,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "Greek",
+      "start": 4.37,
+      "end": 4.75,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "after",
+      "start": 4.75,
+      "end": 5.17,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": true
+    },
+    {
+      "text": "all",
+      "start": 5.17,
+      "end": 5.58,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": true
+    },
+    {
+      "kind": "pause",
+      "text": "",
+      "speaker": "John Rose",
+      "start": 5.58,
+      "end": 6.06,
+      "deleted": false
+    },
+    {
+      "text": "and",
+      "start": 6.06,
+      "end": 6.26,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "can",
+      "start": 6.26,
+      "end": 6.47,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "discover",
+      "start": 6.47,
+      "end": 6.94,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "in",
+      "start": 6.94,
+      "end": 7.12,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "it",
+      "start": 7.12,
+      "end": 7.24,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "but",
+      "start": 7.24,
+      "end": 7.53,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "little",
+      "start": 7.53,
+      "end": 7.93,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "of",
+      "start": 7.93,
+      "end": 8.16,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "rocky",
+      "start": 8.16,
+      "end": 8.85,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "text": "Ithaca.",
+      "start": 8.85,
+      "end": 9.44,
+      "speaker": "John Rose",
+      "kind": "word",
+      "deleted": false
+    },
+    {
+      "kind": "pause",
+      "text": "",
+      "start": 9.44,
+      "end": 9.9,
+      "speaker": "John Rose",
+      "deleted": false
+    }
+  ]
+}
