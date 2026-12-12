@@ -14,13 +14,16 @@ import {
   Globe2,
 } from 'lucide-react'
 import { Transcript, bounds, span, type Sel } from './Transcript'
+import { selectedText, copySelection, copied, noCopy } from './cleanCopy'
+import { VideoPreview } from './VideoPreview'
+import { SaveGuard } from './SaveGuard'
 import { Timeline } from './Timeline'
 import { Tools } from './Tools'
 import { RoughDialog, type RoughOptions } from './RoughDialog'
 
 import { ContinueDialog } from './ContinueDialog'
 import { localRetakes } from './rough'
-import { defaultFillers, initial, edit, buildPlan, lastBefore, transcript, fmt } from './edl'
+import { defaultFillers, initial, edit, buildPlan, lastBefore, needsGapReview, fmt } from './edl'
 import {
   KeyDialog,
   Help,
@@ -45,7 +48,7 @@ import type { Suggestion } from './ai'
 import { DraftDialog } from './DraftDialog'
 import { latestDraft } from './drafts'
 import { useDrafts } from './useDrafts'
-import type { Track } from './project'
+import { fingerprint, type Track } from './project'
 setLanguage(language(), false)
 
 function Logo() {
@@ -94,8 +97,58 @@ function Editor({
   const [drop, setDrop] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [dirty, setDirty] = useState(!!project.unsaved)
-  const drafts = useDrafts(track, history, project.draftId, dirty)
+  const [hashError, setHashError] = useState('')
+  const [switchTo, setSwitchTo] = useState<'import' | 'drafts' | null>(null)
+  const [backup, setBackup] = useState(false)
+  const saved = useDrafts(track, history, project.draftId, dirty)
+  useEffect(() => {
+    const promise = track.pendingHash
+    if (!promise) return
+    let active = true
+    void promise.then(
+      (hash) => {
+        if (active)
+          setTrack((current) =>
+            current.pendingHash === promise ? { ...current, hash, pendingHash: undefined } : current,
+          )
+      },
+      () => {
+        if (active)
+          setHashError(
+            tr(
+              '原片校验未完成，请重试后再保存或备份。',
+              'File verification failed. Retry before saving or creating a backup.',
+            ),
+          )
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [track.pendingHash])
+  const drafts = track.pendingHash
+    ? { id: saved.id, status: hashError ? 'error' : 'saving', error: hashError }
+    : saved
+  function retrySave() {
+    if (!track.pendingHash) return saved.retry()
+    setHashError('')
+    const pendingHash = fingerprint(track.file)
+    void pendingHash.catch(() => {})
+    setTrack((current) => ({ ...current, pendingHash }))
+  }
+  function openBackup() {
+    setSwitchTo(null)
+    setFiles([])
+    setBackup(true)
+    open('export')
+  }
   const pending = (dirty || !track.demo) && drafts.status !== 'saved'
+  useEffect(() => {
+    if (!pending && switchTo) {
+      setModal(switchTo)
+      setSwitchTo(null)
+    }
+  }, [pending, switchTo])
   const [highlights, setHighlights] = useState<Set<number> | null>(null)
   const [hasKey, setHasKey] = useState(() => !!readKey())
   const timer = useRef<number | undefined>(undefined)
@@ -132,21 +185,26 @@ function Editor({
     lastBefore(tokens, (t) => t.start <= p.source),
   )
   const [a, b] = sel ? bounds(sel) : [-1, -1]
-  const [loadingDemo, setLoadingDemo] = useState(false)
+  const [loadingDemo, setLoadingDemo] = useState<AbortController>()
+  useEffect(() => () => loadingDemo?.abort(), [loadingDemo])
   async function switchLanguage(next: Language) {
     if (loadingDemo) return
     setLanguage(next)
     setLocale(next)
     setToast('')
     if (track.demo && drafts.status === 'idle' && !dirty && track.demoLang !== next) {
-      setLoadingDemo(true)
+      const request = new AbortController()
+      setLoadingDemo(request)
       p.pause()
       try {
-        load(await loadDemo(next))
+        const sample = await loadDemo(next, request.signal)
+        if (request.signal.aborted) sample.track.buffer.dispose?.()
+        else load(sample)
       } catch {
-        notify(tr('切换示例失败，请重新载入。', 'Unable to load sample. Try again.'))
+        if (!request.signal.aborted)
+          notify(tr('切换示例失败，请重新载入。', 'Unable to load sample. Try again.'))
       } finally {
-        setLoadingDemo(false)
+        setLoadingDemo((active) => (active === request ? undefined : active))
       }
     }
   }
@@ -179,6 +237,11 @@ function Editor({
   function open(dialog: DialogName) {
     p.pause()
     setMobileTools(false)
+    if ((dialog === 'import' || dialog === 'drafts') && pending) {
+      setSwitchTo(dialog)
+      setModal('guard')
+      return
+    }
     if (dialog === 'retakes' && preset) {
       presentSuggestions(preset.suggestions, true)
       return
@@ -191,15 +254,18 @@ function Editor({
   }
   function close() {
     setModal(null)
+    setSwitchTo(null)
+    setBackup(false)
     setFiles([])
     setHasKey(!!readKey())
   }
-  function shorten(indices: number[], keep: number) {
+  function shorten(indices: number[], keep: number, threshold?: number) {
     setHighlights(null)
     p.pause()
     setSel(null)
     setDirty(true)
-    dispatch({ type: 'shorten', indices, keep })
+    setSuggestions([])
+    dispatch({ type: 'shorten', indices, keep, threshold })
     notify(
       keep
         ? tr(
@@ -218,8 +284,17 @@ function Editor({
       return
     }
     if (action === 'dismiss') setSel(null)
-    if (action === 'apply')
-      change(span(s.start, s.end).filter((i) => !tokens[i].deleted && !tokens[i].protected))
+    if (action === 'apply') {
+      const range = span(s.start, s.end)
+      if (range.some((i) => !tokens[i] || tokens[i].protected || needsGapReview(tokens[i]))) {
+        setSuggestions([])
+        notify(
+          tr('建议涉及待复核的停顿，已保留原音。', 'Suggestion spans a gap that needs review. Audio kept.'),
+        )
+        return
+      }
+      change(range.filter((i) => !tokens[i].deleted))
+    }
     setSuggestions((prev) => prev.filter((v) => v !== s))
   }
   function change(indices: number[], batch = false) {
@@ -230,8 +305,8 @@ function Editor({
       else if (tail) open('tail')
       return
     }
-    const ids = new Set(indices)
-    setSuggestions((prev) => prev.filter((s) => !span(s.start, s.end).some((i) => ids.has(i))))
+    // A change to the second take can invalidate the suggestion on the first.
+    setSuggestions([])
     p.pause()
     dispatch({ type: 'toggle', indices })
     setSel(null)
@@ -259,7 +334,7 @@ function Editor({
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (modal || e.isComposing) return
+      if (modal || loadingDemo || e.isComposing) return
       const el = e.target as HTMLElement
       if (e.key === 'Escape') {
         setMobileTools(false)
@@ -284,14 +359,8 @@ function Editor({
         e.preventDefault()
         setSel({ anchor: 0, edge: tokens.length - 1 })
       } else if (mod && k === 'c' && sel) {
-        const s = transcript(tokens.slice(a, b + 1).map((t) => ({ ...t, deleted: false })))
-        if (s && navigator.clipboard) {
-          e.preventDefault()
-          void navigator.clipboard
-            .writeText(s)
-            .then(() => notify(tr('选区文字已复制', 'Selection copied')))
-            .catch(() => notify(tr('浏览器未允许访问剪贴板', 'Clipboard permission denied')))
-        }
+        e.preventDefault()
+        void copySelection(selectedText(tokens, a, b), notify)
       } else if (e.code === 'Space' && !mod) {
         e.preventDefault()
         if (!e.repeat) {
@@ -318,19 +387,34 @@ function Editor({
         open('help')
       }
     }
+    function copy(e: ClipboardEvent) {
+      if (modal || !sel || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+        return
+      e.preventDefault()
+      const s = selectedText(tokens, a, b)
+      if (!s) return notify(noCopy())
+      if (e.clipboardData) {
+        e.clipboardData.setData('text/plain', s)
+        notify(copied())
+      } else void copySelection(s, notify)
+    }
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    window.addEventListener('copy', copy)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('copy', copy)
+    }
   })
   useEffect(() => {
     if (modal) return
     const over = (e: DragEvent) => {
       e.preventDefault()
-      if (e.dataTransfer?.types.includes('Files')) setDrop(true)
+      if (!loadingDemo && e.dataTransfer?.types.includes('Files')) setDrop(true)
     }
     const handle = (e: DragEvent) => {
       e.preventDefault()
       setDrop(false)
-      if (e.dataTransfer?.files.length) {
+      if (!loadingDemo && e.dataTransfer?.files.length) {
         setFiles([...e.dataTransfer.files])
         open('import')
       }
@@ -364,7 +448,9 @@ function Editor({
   }
   const statusText =
     drafts.status === 'saving'
-      ? tr('正在保存', 'Saving…')
+      ? track.pendingHash
+        ? tr('后台校验中', 'Verifying…')
+        : tr('正在保存', 'Saving…')
       : drafts.status === 'saved'
         ? tr('已保存', 'Saved')
         : drafts.status === 'error'
@@ -395,7 +481,7 @@ function Editor({
           <button
             className="lang"
             aria-label={tr('切换至英语', 'Switch to Chinese')}
-            disabled={loadingDemo}
+            disabled={!!loadingDemo}
             onClick={() => switchLanguage(locale === 'en' ? 'zh' : 'en')}
           >
             <Globe2 size={16} />
@@ -440,10 +526,13 @@ function Editor({
         </nav>
       </header>
       {drafts.error && (
-        <div className="warning-bar" role="alert">
+        <div className="warning-bar save-failed" role="alert">
           <CircleAlert size={16} />
           {drafts.error}
-          <button onClick={() => open('export')}>{tr('导出备份', 'Export backup')}</button>
+          <button onClick={retrySave}>{tr('重试保存', 'Retry save')}</button>
+          {!track.pendingHash && (
+            <button onClick={openBackup}>{tr('导出 JSON 备份', 'Back up JSON')}</button>
+          )}
         </div>
       )}
       {track.partial ? (
@@ -455,7 +544,17 @@ function Editor({
               'First ' + track.partial.seconds + ' s preview · Remaining media protected',
             )}
           </span>
-          <button onClick={() => open('continue')}>{tr('继续转写', 'Continue transcription')}</button>
+          <button
+            disabled={!!track.pendingHash}
+            title={
+              track.pendingHash
+                ? tr('正在校验原片，可先试剪。', 'Verifying the file. You can start editing.')
+                : undefined
+            }
+            onClick={() => open('continue')}
+          >
+            {tr('继续转写', 'Continue transcription')}
+          </button>
         </div>
       ) : (
         tail && (
@@ -478,6 +577,7 @@ function Editor({
         )
       )}
       <div className="workspace">
+        {track.video && <VideoPreview track={track} p={p} plan={original ? uncut : edited} />}
         <Transcript
           locale={locale}
           rename={(name) => {
@@ -542,12 +642,26 @@ function Editor({
           {tr('松开鼠标，导入音频、视频或项目文件', 'Drop media or a project file here')}
         </div>
       )}
+      {loadingDemo && (
+        <Modal
+          title={tr('正在载入示例', 'Loading sample')}
+          close={() => {
+            loadingDemo.abort()
+            setLoadingDemo(undefined)
+          }}
+        >
+          <p className="privacy" role="status">
+            <LoaderCircle className="spin" size={16} />
+            {tr('关闭可保留当前录音。', 'Close to keep the current recording.')}
+          </p>
+        </Modal>
+      )}
       {modal === 'continue' && track.partial && (
         <ContinueDialog
           history={history}
           track={track}
           close={close}
-          finish={(next) => {
+          finish={(next, notice) => {
             setTrack({ ...track, partial: undefined })
             dispatch({ type: 'complete', history: next })
             setDirty(true)
@@ -558,7 +672,10 @@ function Editor({
             if (next.tokens.at(-1)?.protected) setModal('tail')
             else {
               close()
-              notify(tr('全文转写完成，已保留试剪记录', 'Full transcript ready. Your edits are preserved.'))
+              notify(
+                notice ??
+                  tr('全文转写完成，已保留试剪记录', 'Full transcript ready. Your edits are preserved.'),
+              )
             }
           }}
         />
@@ -567,15 +684,15 @@ function Editor({
         <Modal title={tr('转写可能提前结束', 'Transcription may be incomplete')} close={close}>
           <p className="ai-info">
             {tr(
-              '最后一个词在 ' +
+              '原音从 ' +
                 fmt(tail.start) +
-                ' 结束。剩余 ' +
+                ' 起的 ' +
                 fmt(tail.end - tail.start) +
-                ' 可能仍含录音，已保留并锁定，不会被批量缩短或删除。请试听或重新转写这部分。',
-              'The last word ends at ' +
+                ' 可能仍含人声，已保留并锁定，不会被批量缩短或删除。请试听或重新转写这部分。',
+              'The recording from ' +
                 fmt(tail.start) +
-                '. The remaining ' +
-                fmt(tail.end - tail.start) +
+                ' to ' +
+                fmt(tail.end) +
                 ' may contain speech. This section is locked against cuts and gap shortening. Listen to it or transcribe it separately.',
             )}
           </p>
@@ -617,6 +734,19 @@ function Editor({
           }}
         />
       )}
+      {modal === 'guard' && switchTo && (
+        <SaveGuard
+          close={close}
+          error={drafts.error}
+          retry={retrySave}
+          backup={openBackup}
+          canBackup={!track.pendingHash}
+          discard={() => {
+            setModal(switchTo)
+            setSwitchTo(null)
+          }}
+        />
+      )}
       {modal === 'drafts' && <DraftDialog currentId={drafts.id} close={close} load={load} />}
       {(modal === 'retakes' || modal === 'notes') && (
         <AiDialog
@@ -642,6 +772,7 @@ function Editor({
           close={close}
           save={(to) => {
             if (to !== speaker) {
+              setSuggestions([])
               dispatch({ type: 'rename', from: speaker, to })
               setDirty(true)
             }
@@ -683,10 +814,10 @@ function Editor({
           tokens={tokens}
           plan={edited}
           sample={!!preset}
+          backup={backup}
           openNotes={() => open('notes')}
           close={close}
-          done={(saved) => {
-            if (saved) setDirty(false)
+          done={() => {
             close()
             notify(tr('已生成导出文件', 'Export ready'))
           }}

@@ -1,17 +1,56 @@
 import { env, pipeline, Tensor, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers'
 import { whisperSamples, quietSplit, activeTail, decodingLoop, type Chunk } from './localAsrAudio'
 import type { AsrRequest, AsrResponse } from './localAsr'
+import { modelPath, isModelCached, runtimeUrl, trackModel } from './localModel'
+import manifest from './localModels.json'
 
 const send = (msg: AsrResponse) => self.postMessage(msg)
 let engine: AutomaticSpeechRecognitionPipeline
 let language: string, fallback: string
+
+// ORT normally loads WASM internally, outside the model progress callback.
+// Read its pinned binary once and share the browser cache between both models.
+async function runtimeBinary(base: string, progress: (name: string, bytes: number) => void) {
+  const url = runtimeUrl(base)
+  const { bytes, name } = manifest.runtime
+  let cache: Cache | undefined
+  try {
+    cache = await caches.open('transformers-cache')
+    const hit = await cache.match(url)
+    if (hit?.ok) {
+      const data = await hit.arrayBuffer()
+      if (data.byteLength === bytes) {
+        progress(name, bytes)
+        return data
+      }
+    }
+  } catch {
+    // CacheStorage can be denied in private or restricted browsing sessions.
+  }
+  const response = await fetch(url)
+  if (!response.ok || !response.body) throw new Error('runtime')
+  const reader = response.body.getReader()
+  const binary = new Uint8Array(bytes)
+  let offset = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    binary.set(value, offset)
+    offset += value.length
+    progress(name, offset)
+  }
+  if (offset !== bytes) throw new Error('runtime')
+  if (cache) await cache.put(url, new Response(binary)).catch(() => {})
+  return binary.buffer
+}
 
 async function load(args: Extract<AsrRequest, { type: 'load' }>) {
   const base = new URL(args.base)
   if (base.origin !== self.location.origin) throw new Error('origin')
   env.allowLocalModels = true
   env.allowRemoteModels = false
-  env.localModelPath = new URL('./models/5332fcc3/', base).href
+  const model = args.model === 'base' ? 'base' : 'tiny'
+  env.localModelPath = modelPath(model, args.base)
   // Both cache keys must refer to this revision on this origin.
   env.remoteHost = env.localModelPath
   env.remotePathTemplate = '{model}/'
@@ -37,27 +76,29 @@ async function load(args: Extract<AsrRequest, { type: 'load' }>) {
       adapter.info?.isFallbackAdapter ||
       /swiftshader|llvmpipe/i.test([adapter.info?.architecture, adapter.info?.description].join(' ')))
   const device = adapter && !software ? 'webgpu' : 'wasm'
-  const loaded = new Map<string, number>()
-  let last = 0
-  send({ type: 'loading', device, bytes: 0 })
-  engine = await pipeline<'automatic-speech-recognition'>(
-    'automatic-speech-recognition',
-    'Xenova/whisper-tiny',
-    {
-      local_files_only: true,
-      dtype: 'q8',
-      device,
-      progress_callback(event) {
-        if (event.status !== 'progress') return
-        loaded.set(event.file, event.loaded)
-        const bytes = [...loaded.values()].reduce((a, b) => a + b, 0)
-        if (bytes - last < 200000) return
-        send({ type: 'loading', device, bytes })
-        last = bytes
+  const cached = await isModelCached(model, args.base)
+  const progress = trackModel(model, cached, (data) => send({ type: 'loading', device, ...data }))
+  wasm.wasmBinary = await runtimeBinary(args.base, progress)
+  try {
+    engine = await pipeline<'automatic-speech-recognition'>(
+      'automatic-speech-recognition',
+      manifest.models[model].name,
+      {
+        local_files_only: true,
+        dtype: 'q8',
+        device,
+        progress_callback(event) {
+          if (event.status === 'progress') progress(event.file, event.loaded)
+        },
       },
-    },
-  )
-  language = args.language
+    )
+  } finally {
+    wasm.wasmBinary = undefined
+  }
+  language =
+    args.language === 'auto' && /^[a-z]{2,3}$/.test(args.detectedLanguage ?? '')
+      ? args.detectedLanguage!
+      : args.language
   fallback = args.fallback
 }
 
@@ -116,7 +157,7 @@ self.onmessage = async ({ data }: MessageEvent<AsrRequest>) => {
       return
     }
     const chunks = await recognize(whisperSamples(data.pcm, data.rate))
-    send({ type: 'result', chunks })
+    send({ type: 'result', chunks, detectedLanguage: language === 'auto' ? undefined : language })
   } catch {
     send({ type: 'error' })
   }

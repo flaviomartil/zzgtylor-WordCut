@@ -4,6 +4,7 @@ import { ErrorNote, message } from './Dialogs'
 import { Modal } from './Modal'
 import { tr } from './i18n'
 import type { Track } from './project'
+import { recognitionText } from './recognitionText'
 import { completeHistory } from './partial'
 import type { History } from './edl'
 
@@ -18,7 +19,7 @@ export function ContinueDialog({
   track: Track
   history: History
   close: () => void
-  finish: (next: History) => void
+  finish: (next: History, notice?: string) => void
 }) {
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
@@ -34,16 +35,23 @@ export function ContinueDialog({
       try {
         const { transcribeLocal } = await import('./localAsr')
         signal.throwIfAborted()
-        const words = await transcribeLocal(track.buffer, {
+        const raw = await transcribeLocal(track.buffer, {
           signal,
           startSeconds: partial.seconds,
           language: partial.language,
+          model: partial.model,
+          mediaHash: track.hash,
           onProgress: (text) => {
             if (!signal.aborted) setStatus(text)
           },
         })
         signal.throwIfAborted()
-        finish(completeHistory(history, words, track.duration, partial.seconds))
+        let notice: string | undefined
+        const words = await recognitionText(raw, partial.language, (message) => {
+          notice = message
+        })
+        signal.throwIfAborted()
+        finish(completeHistory(history, words, track.duration, partial.seconds), notice)
       } catch (e) {
         if (!signal.aborted) setError(message(e))
       }

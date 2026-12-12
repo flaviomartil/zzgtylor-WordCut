@@ -69,6 +69,28 @@ test('60 s local preview protects the tail, resumes after reload and preserves u
   page,
 }, info) => {
   const { unexpected, models } = await enter(page)
+  // Hold the original's SHA-256 stream open. The preview must be editable
+  // before verification, with no unverified draft, backup or continuation.
+  await page.evaluate(() => {
+    const stream = File.prototype.stream
+    let release!: () => void
+    const hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    Object.assign(window, { finishVerification: release })
+    File.prototype.stream = function () {
+      const raw = stream.call(this)
+      if (this.name !== 'demo.mp3') return raw
+      return raw.pipeThrough(
+        new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+          async transform(chunk, controller) {
+            await hold
+            controller.enqueue(chunk)
+          },
+        }),
+      )
+    }
+  })
   await file(page).setInputFiles('public/demo.mp3')
   await dialog(page).getByRole('checkbox').uncheck()
   await button(page, 'Try 60 s').click()
@@ -78,6 +100,16 @@ test('60 s local preview protects the tail, resumes after reload and preserves u
   await page.locator('.words [data-idx]').first().click()
   await page.keyboard.press('Backspace')
   await expect(button(page, 'Undo')).toBeEnabled()
+  await expect(button(page, 'Continue transcription')).toBeDisabled()
+  await expect(page.locator('.draft-btn')).toContainText('Verifying')
+  await button(page, 'Export').click()
+  await dialog(page).getByRole('button', { name: /^JSON/ }).click()
+  await expect(button(page, 'Export JSON')).toBeDisabled()
+  await button(page, 'Cancel').click()
+  await button(page, 'Drafts').click()
+  await expect(dialog(page)).toContainText('Saving changes')
+  await button(page, 'Cancel switch').click()
+  await page.evaluate(() => (window as unknown as { finishVerification: () => void }).finishVerification())
   await expect(page.locator('.draft-btn.saved')).toBeVisible()
   await page.reload()
   await expect(button(page, 'Continue transcription')).toBeVisible()

@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai/web'
-import { editedAt, fmt, needsSpace, type Plan, type Token } from './edl'
+import { editedAt, fmt, needsGapReview, needsSpace, type Plan, type Token } from './edl'
 import { geminiError } from './gemini'
 import { language, tr } from './i18n'
 
@@ -186,11 +186,7 @@ export async function detectRetakes(
     // distinct speakers, or a long untranscribed span as part of an AI cut.
     if (
       range.some(
-        (t) =>
-          t.deleted ||
-          t.protected ||
-          t.speaker !== tokens[start].speaker ||
-          (t.kind === 'pause' && t.end - t.start > 5),
+        (t) => t.deleted || t.protected || t.speaker !== tokens[start].speaker || needsGapReview(t),
       )
     )
       continue

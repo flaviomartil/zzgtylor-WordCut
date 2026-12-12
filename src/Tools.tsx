@@ -12,19 +12,20 @@ import {
   ArrowUpRight,
   ScanText,
 } from 'lucide-react'
-import { defaultFillers, fillerWords, fillerKey, type Token, type Plan, fmt } from './edl'
+import { defaultFillers, fillerWords, fillerKey, gapStatus, type Token, type Plan, fmt } from './edl'
 import { tr } from './i18n'
 import { selectedFiller } from './rough'
+import type { RoughOptions } from './RoughDialog'
 import { slider } from './Timeline'
 import type { Suggestion } from './ai'
 interface Props {
-  rough: (options: { threshold: number; keep: number; fillers: string[] }) => void
+  rough: (options: RoughOptions) => void
   preview: (v: Set<number> | null) => void
   tokens: Token[]
   duration: number
   edited: Plan
   clear: (indices: number[]) => void
-  shorten: (indices: number[], keep: number) => void
+  shorten: (indices: number[], keep: number, threshold?: number) => void
   sample: boolean
   localRetakes?: boolean
   opened: boolean
@@ -57,10 +58,16 @@ export function Tools({
     [tokens],
   )
   const shortened = useMemo(() => gaps.filter((i) => tokens[i].keep != null), [gaps, tokens])
-  const pauses = useMemo(
-    () => gaps.filter((i) => (tokens[i].keep ?? tokens[i].end - tokens[i].start) > threshold + 1e-7),
-    [gaps, tokens, threshold],
-  )
+  const { pauses, reviewGaps } = useMemo(() => {
+    const pauses: number[] = [],
+      reviewGaps: number[] = []
+    for (const i of gaps) {
+      const status = gapStatus(tokens[i], threshold, keep)
+      if (status === 'ready') pauses.push(i)
+      if (status === 'review') reviewGaps.push(i)
+    }
+    return { pauses, reviewGaps }
+  }, [gaps, tokens, threshold, keep])
   const list = useMemo(() => {
     const map = new Map<string, number[]>()
     const allowed = new Set(fillerWords)
@@ -164,28 +171,50 @@ export function Tools({
                 ))}
               </div>
             </div>
-            <button
-              className="batch"
-              {...mark(pauses)}
-              disabled={!pauses.length}
-              onClick={() => {
-                preview(null)
-                shorten(pauses, keep)
-                close()
-              }}
-            >
-              {pauses.length ? (
-                <>
-                  <Scissors size={16} />
-                  {tr(
-                    '缩短 ' + pauses.length + ' 处停顿',
-                    'Shorten ' + pauses.length + (pauses.length === 1 ? ' gap' : ' gaps'),
+            <div className={reviewGaps.length ? 'gap-actions split-gaps' : 'gap-actions'}>
+              <button
+                className="batch"
+                {...mark(pauses)}
+                disabled={!pauses.length}
+                onClick={() => {
+                  preview(null)
+                  shorten(pauses, keep, threshold)
+                  close()
+                }}
+              >
+                {pauses.length || reviewGaps.length ? (
+                  <>
+                    {!reviewGaps.length && <Scissors size={16} />}
+                    {tr(
+                      '缩短 ' + pauses.length + ' 处停顿',
+                      'Shorten ' + pauses.length + (pauses.length === 1 ? ' gap' : ' gaps'),
+                    )}
+                  </>
+                ) : (
+                  tr('没有符合条件的停顿', 'No matching gaps')
+                )}
+              </button>
+              {reviewGaps.length > 0 && (
+                <button
+                  className="batch check-gaps"
+                  {...mark(reviewGaps)}
+                  title={tr(
+                    '超过 5 秒的停顿需逐段确认',
+                    'Check each gap over 5 seconds before shortening it',
                   )}
-                </>
-              ) : (
-                tr('没有符合条件的停顿', 'No matching gaps')
+                  aria-label={tr(
+                    '试听 ' + reviewGaps.length + ' 处长停顿',
+                    'Review ' + reviewGaps.length + (reviewGaps.length === 1 ? ' long gap' : ' long gaps'),
+                  )}
+                  onClick={() => {
+                    preview(null)
+                    rough({ threshold, keep, fillers: [], reviewGaps: true })
+                  }}
+                >
+                  {tr('试听 ' + reviewGaps.length + ' 处', 'Review ' + reviewGaps.length)}
+                </button>
               )}
-            </button>
+            </div>
           </div>
           <div className="tool-card filler-card">
             <div className="tool-title filler">

@@ -1,6 +1,7 @@
 import { TAIL_LIMIT, type History, type Patch, type Token } from './edl'
 import { tr, type Language } from './i18n'
-import type { Track } from './project'
+import { fingerprint, type Track } from './project'
+import { correctMp3, isMp3, unsafeRecovery } from './mp3Recovery'
 import { checkPartial, readPartial, type PartialTranscript } from './partial'
 
 export interface DraftProject {
@@ -128,7 +129,7 @@ async function transact<T>(
   }
 }
 
-// Only completing a preview replaces word geometry. Ordinary edits rewrite
+// Completing a preview or correcting an old duration can replace word geometry. Ordinary edits rewrite
 // just the mutable flags, speaker references and the undo/redo log.
 function snapshot({ tokens, undo, redo }: History) {
   const deleted = new Uint8Array(tokens.length),
@@ -248,14 +249,24 @@ export async function saveDraft(
     read(index.get(id), (old?: DraftSummary) => {
       const boundary = old?.partial?.seconds
       const completed = boundary !== undefined && !partial
+      const corrected = old && old.duration !== track.duration && isMp3(track)
+      const tail = history.tokens.at(-1)!
+      const appended =
+        corrected &&
+        history.tokens.length === old.count + 1 &&
+        tail.kind === 'pause' &&
+        tail.protected &&
+        tail.start === old.duration &&
+        tail.end === track.duration
       if (
         (old?.revision ?? 0) !== revision ||
         (old && old.hash !== hash) ||
         (old &&
           !completed &&
-          (old.count !== history.tokens.length ||
+          ((old.count !== history.tokens.length && !appended) ||
             old.partial?.seconds !== partial?.seconds ||
-            old.partial?.language !== partial?.language))
+            old.partial?.language !== partial?.language ||
+            old.partial?.model !== partial?.model))
       )
         throw conflict()
       if (completed && !history.tokens.some((t) => t.kind === 'word' && t.end > boundary)) throw damaged()
@@ -267,7 +278,7 @@ export async function saveDraft(
       }
       // A single word can replace the preview lock without changing the count.
       // Replace the script, edits and marker atomically, retaining the same Blob.
-      if (!old || completed || (partial && track.duration !== old.duration)) {
+      if (!old || completed || corrected || (partial && track.duration !== old.duration)) {
         store('scripts').put(
           history.tokens.map(({ start, end, text, kind, protected: guard }) => ({
             start,
@@ -360,7 +371,7 @@ export async function loadDraft(
   })
   signal?.throwIfAborted()
   if (!blob || blob.size !== row.bytes) throw damaged()
-  const history = unpack(script, edits, row)
+  let history = unpack(script, edits, row)
   const file = new File([blob], row.name, { type: row.type, lastModified: row.lastModified })
   const makeTrack = decode ?? (await import('./media')).makeTrack
   let track: Track
@@ -377,7 +388,21 @@ export async function loadDraft(
   }
   try {
     signal?.throwIfAborted()
-    if (track.hash !== row.hash || Math.abs(track.duration - row.duration) > 0.1) throw damaged()
+    if (track.hash !== row.hash) throw damaged()
+    if (track.duration !== row.duration && isMp3(track)) {
+      // A cached digest alone is not sufficient for a duration migration.
+      // Recheck the actual bytes once. Save new geometry only on the next
+      // explicit edit, under the same revision check as ordinary writes.
+      onStatus?.(tr('重新核对 MP3 原片…', 'Rechecking the MP3 source…'))
+      if ((await fingerprint(file, signal)) !== row.hash) throw damaged()
+      try {
+        if (row.partial && row.partial.seconds >= track.duration) throw unsafeRecovery()
+        history = correctMp3(history, row.duration, track.duration)
+        restored.set(history, row.revision)
+      } catch {
+        throw new DraftError(unsafeRecovery().message)
+      }
+    } else if (Math.abs(track.duration - row.duration) > 0.1) throw damaged()
     // Refuse a stale restore if another tab changed this draft during media decoding.
     // On startup the latest draft is already first. Reading it must also
     // work when another tab or a large import has exhausted the quota.

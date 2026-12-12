@@ -152,3 +152,50 @@ test('avoid uploading a video on cancellation or when duration exceeds the trans
   await assert.rejects(transcriptionAudio(track, AbortSignal.abort()), { name: 'AbortError' })
   await assert.rejects(transcriptionAudio(track), /8/)
 })
+
+test('local imports can start editing before hashing, then bind to exactly the original bytes', async () => {
+  const data = Buffer.concat([header(1, 24000, 1), Buffer.alloc(48000)])
+  const file = new File([data], 'speech.wav')
+  // The indexed reader consumes slices. Stall only the full-file SHA-256 stream.
+  let release!: () => void
+  file.stream = () =>
+    new ReadableStream({
+      start(controller) {
+        release = () => {
+          controller.enqueue(data)
+          controller.close()
+        }
+      },
+    })
+  const messages: string[] = []
+  const t = await makeTrack(file, false, undefined, (s) => messages.push(s), undefined, true)
+  try {
+    assert.equal(t.hash, '')
+    assert.ok(t.pendingHash)
+    assert.equal((await t.buffer.read(0, 1))[0].length, 1)
+    const reports = messages.length
+    release()
+    const digest = createHash('sha256').update(data).digest('hex')
+    assert.equal(await t.pendingHash, digest)
+    assert.equal(messages.length, reports)
+    const restored = await makeTrack(file, false, undefined, undefined, digest, true)
+    assert.equal(restored.hash, digest)
+    assert.equal(restored.pendingHash, undefined)
+    restored.buffer.dispose?.()
+  } finally {
+    t.buffer.dispose?.()
+  }
+})
+
+test('cancelling the background fingerprint rejects the original pending promise', async () => {
+  const file = new File([header(1, 24000, 1), Buffer.alloc(48000)], 'speech.wav')
+  file.stream = () => new ReadableStream()
+  const controller = new AbortController()
+  const t = await makeTrack(file, false, controller.signal, undefined, undefined, true)
+  try {
+    controller.abort()
+    await assert.rejects(t.pendingHash!, { name: 'AbortError' })
+  } finally {
+    t.buffer.dispose?.()
+  }
+})

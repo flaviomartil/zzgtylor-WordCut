@@ -88,3 +88,22 @@
 .draft-busy {
   padding-top: 14px;
 }
+.guard-actions,
+.warning-bar.save-failed {
+  flex-wrap: wrap;
+}
+.guard-actions .btn.discard {
+  background: #b63630;
+  color: white;
+}
+.guard-actions .danger {
+  padding-block: 6px;
+  font-size: 0.84rem;
+}
+.warning-bar.save-failed {
+  font-size: 0.83rem;
+  line-height: 1.45;
+}
+.warning-bar.save-failed button {
+  white-space: nowrap;
+}

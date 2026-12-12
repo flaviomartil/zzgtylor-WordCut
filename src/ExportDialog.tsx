@@ -19,6 +19,7 @@ import { projectData, type Track } from './project'
 import { transcript, fmt, type Plan, type Token } from './edl'
 import { timelineXml, captions, timelineRates } from './exports'
 import { videoSettings, DOWNLOAD_LIMIT_MB, AUDIO_BITRATE, type Resolution } from './videoSettings'
+import { diskAvailable, movieAdvice, useVideoCheck } from './videoCheck'
 import './videoExport.css'
 
 type FilePicker = (options: {
@@ -37,6 +38,7 @@ export function ExportDialog({
   done,
   sample,
   openNotes,
+  backup = false,
 }: {
   track: Track
   tokens: Token[]
@@ -45,12 +47,16 @@ export function ExportDialog({
   done: (p: boolean) => void
   sample: boolean
   openNotes: () => void
+  backup?: boolean
 }) {
-  const [kind, setKind] = useState(plan.total ? (track.video ? 'mp4' : 'wav') : 'json')
+  const [kind, setKind] = useState(!backup && plan.total ? (track.video ? 'mp4' : 'wav') : 'json')
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [fps, setFps] = useState(nearest(track.video?.fps))
-  const [resolution, setResolution] = useState<Resolution>(1080)
+  const { check, loading, failed } = useVideoCheck(track.video && track.file, track.video, track.duration)
+  const advice = track.video && movieAdvice(track.video, plan.total, diskAvailable(), check?.codecs)
+  const [choice, setResolution] = useState<Resolution>()
+  const resolution = choice ?? advice?.best?.value ?? 1080
   const [path, setPath] = useState('')
   const ref = useRef<AbortController | null>(null)
   const busy = progress !== null
@@ -59,18 +65,16 @@ export function ExportDialog({
   const text = useMemo(() => transcript(tokens), [tokens])
   const movie = kind === 'mp4' && track.video
   const settings = movie && videoSettings(movie, resolution)
-  const resolutions = ([1080, 720, 'source'] as const)
-    .flatMap((value) => {
-      if (!movie) return []
-      const { width, height } = videoSettings(movie, value)
-      return [{ value, width, height }]
-    })
-    .filter((r, i, list) => list.findIndex((v) => v.width === r.width && v.height === r.height) === i)
+  const resolutions = advice?.rows ?? []
+  const incompatible = !!movie && !!check && !check.codecs.includes(resolution)
   const mb = settings
     ? ((settings.bitrate + AUDIO_BITRATE) * plan.total) / 8e6
     : kind === 'wav'
       ? (plan.total * track.buffer.sampleRate * track.buffer.numberOfChannels * 2) / 1e6
       : plan.total * 0.016
+  const tooLarge = (audio || movie) && mb > DOWNLOAD_LIMIT_MB && !diskAvailable()
+  const unavailable =
+    tooLarge || incompatible || (movie && loading) || (kind === 'json' && !!track.pendingHash)
   const groups = [
     ...(track.video ? [['mp4', Video, 'MP4', tr('剪辑后的视频', 'Edited video')] as const] : []),
     ['wav', AudioLines, 'WAV', '16-bit PCM'],
@@ -93,13 +97,15 @@ export function ExportDialog({
     close()
   }
   async function download() {
+    if (unavailable) return
     if (kind === 'notes') {
       openNotes()
       return
     }
     const ac = (ref.current = new AbortController())
     const filename =
-      safeName(track.title) + (kind === 'json' ? '.wordcut.json' : movie ? '-edited.mp4' : '.' + kind)
+      safeName(track.title) +
+      (kind === 'json' ? '.wordcut.json' : movie || audio ? '-edited.' + kind : '.' + kind)
     setError('')
     setProgress(0)
     try {
@@ -127,11 +133,14 @@ export function ExportDialog({
               ],
             })
           : null
+        if (handle && handle.name.normalize().toLowerCase() === track.name.normalize().toLowerCase())
+          throw new Error(
+            tr(
+              '请用新文件名保存，避免覆盖原片。',
+              'Use a different filename to protect the original media.',
+            ),
+          )
         if (movie) {
-          if (handle && handle.name.toLowerCase() === track.name.toLowerCase())
-            throw new Error(
-              tr('请用新文件名保存，避免覆盖原片。', 'Use a new filename to protect your original video.'),
-            )
           const { encodeMp4 } = await import('./videoExport')
           ac.signal.throwIfAborted()
           blob = await encodeMp4(
@@ -235,7 +244,7 @@ export function ExportDialog({
               }
             >
               {resolutions.map(({ value, width, height }) => (
-                <option key={value} value={value}>
+                <option key={value} value={value} disabled={!!check && !check.codecs.includes(value)}>
                   {width} × {height}
                   {value === 'source' ? tr('（原片）', ' (source)') : ''}
                 </option>
@@ -291,8 +300,8 @@ export function ExportDialog({
               ' MB'
             : kind === 'json'
               ? tr(
-                  '包含已删文字和剪辑决策，不含原文件与密钥。下次请配合原文件导入。',
-                  'Includes deleted text and edits. Keep the original media for reopening. API keys are excluded.',
+                  '备份含已删文字，请勿当作净稿分享。请保留原片，恢复时需与 JSON 一起导入。密钥不在备份内。',
+                  'Backups include deleted text. Do not share as a clean transcript. Keep the original media with this JSON. Keys are excluded.',
                 )
               : kind === 'notes'
                 ? sample
@@ -307,13 +316,41 @@ export function ExportDialog({
                 : tr('按说话人分段，使用剪辑后的时间轴。', 'Uses speaker names and the edited timeline.')}
         </p>
       )}
+      {movie && loading && (
+        <p className="privacy" role="status">
+          {tr('正在检查视频编解码器…', 'Checking video codecs…')}
+        </p>
+      )}
+      {movie && failed && (
+        <p className="warning">
+          {tr('预检失败，导出时将再次验证编解码器。', 'Preflight failed. Export will check codecs again.')}
+        </p>
+      )}
+      {movie && !loading && advice?.message && !choice && <p className="warning">{advice.message}</p>}
+      {tooLarge && (!movie || advice?.best || choice) && (
+        <p className="warning" role="alert">
+          {tr(
+            '预计超过内存下载上限 400 MB。请在桌面 Chrome 独立标签页中直接写盘。',
+            'Estimate exceeds the 400 MB download limit. Use a desktop Chrome tab with direct disk saving.',
+          )}
+          {movie && advice?.best && (
+            <button className="link" onClick={() => setResolution(advice.best!.value)}>
+              {tr('改用 ', 'Use ')}
+              {advice.best.width} × {advice.best.height}
+            </button>
+          )}
+        </p>
+      )}
+      {kind === 'json' && track.pendingHash && (
+        <p className="warning">{tr('请先完成原片校验。', 'Finish file verification first.')}</p>
+      )}
       <ErrorNote error={error} />
       {busy && <progress max={1} value={progress} />}
       <div className="actions">
         <button className="btn" onClick={cancel}>
           {tr('取消', 'Cancel')}
         </button>
-        <button className="btn primary" disabled={disabled(kind)} onClick={download}>
+        <button className="btn primary" disabled={disabled(kind) || !!unavailable} onClick={download}>
           <Download size={17} />
           {busy
             ? Math.round(progress * 100) + '%'

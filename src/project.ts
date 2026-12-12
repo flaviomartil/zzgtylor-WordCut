@@ -1,14 +1,17 @@
-import { tokenize, type Word, type Token } from './edl'
+import { initial, tokenize, type Word, type Token } from './edl'
 import { tr } from './i18n'
 import { digestBlob } from './mediaHash'
 import type { AudioSource } from './source'
 import { partialTokens, readPartial, type PartialTranscript } from './partial'
+import { correctMp3, extendMp3, isMp3, recoveredBoundary, unsafeRecovery } from './mp3Recovery'
 
 export interface Track {
   title: string
   name: string
   duration: number
   hash: string
+  pendingHash?: Promise<string>
+  mp3?: boolean
   buffer: AudioSource
   demo: boolean
   file: File
@@ -60,14 +63,19 @@ export async function fingerprint(
 }
 
 export function projectData(track: Track, tokens: Token[]) {
+  if (!track.hash)
+    throw new Error(
+      tr('原片校验尚未完成，暂时无法备份。', 'Wait for media verification before backing up.'),
+    )
+  const protectedFrom = !track.partial && isMp3(track) ? recoveredBoundary(tokens) : undefined
   return JSON.stringify(
     {
       format: 'wordcut-edl',
       // Older readers would offer an unprocessed tail as removable silence.
-      version: track.partial ? 3 : 2,
+      version: track.partial ? 3 : protectedFrom !== undefined ? 4 : 2,
       partial: readPartial(track.partial, track.duration),
       title: track.title,
-      audio: { name: track.name, sha256: track.hash, duration: track.duration },
+      audio: { name: track.name, sha256: track.hash, duration: track.duration, protectedFrom },
       tokens,
     },
     null,
@@ -89,14 +97,14 @@ export function openDocument(
     return { title: track.title, tokens: tokenize(doc as Word[], track.duration) }
   }
   const d = doc as ReturnType<typeof JSON.parse>
-  if (!d || d.format !== 'wordcut-edl' || ![1, 2, 3].includes(d.version) || !Array.isArray(d.tokens))
+  if (!d || d.format !== 'wordcut-edl' || ![1, 2, 3, 4].includes(d.version) || !Array.isArray(d.tokens))
     throw new Error(
       tr(
         '请选择 WordCut 项目，或带有秒级 start、end 和 text 字段的 JSON 数组。',
         'Choose a WordCut project or a JSON array with text, start and end in seconds.',
       ),
     )
-  if (d.audio?.sha256 !== track.hash)
+  if (!track.hash || d.audio?.sha256 !== track.hash)
     throw new Error(
       tr(
         '项目与所选媒体不匹配，请使用原始文件。',
@@ -105,13 +113,27 @@ export function openDocument(
     )
   const invalid = () =>
     new Error(tr('剪辑区间已损坏或与媒体不匹配。', 'Invalid edit ranges or mismatched media.'))
-  const partial = readPartial(d.partial, track.duration)
+  // Validate the original edit list against the duration that created it.
+  // Regenerating pauses at the new EOF first would shift the saved indices.
+  const mp3 = isMp3(track)
+  const duration = mp3 && d.audio.duration !== undefined ? d.audio.duration : track.duration
+  if (!Number.isFinite(duration) || duration <= 0) throw invalid()
+  const partial = readPartial(d.partial, duration)
   if ((d.version === 3) !== !!partial) throw invalid()
+  const boundary = d.audio.protectedFrom
+  if ((d.version === 4) !== (boundary !== undefined)) throw invalid()
+  if (
+    boundary !== undefined &&
+    (!mp3 || !Number.isFinite(boundary) || boundary <= 0 || boundary >= duration)
+  )
+    throw invalid()
   const words = d.tokens.filter((t: Token) => t?.kind === 'word')
   if (partial && words.some((w: Word) => w.end > partial.seconds)) throw invalid()
-  const tokens = partial
-    ? partialTokens(words, track.duration, partial.seconds)
-    : tokenize(words, track.duration)
+  if (boundary !== undefined && words.some((w: Word) => w.end > boundary)) throw invalid()
+  let tokens = partial
+    ? partialTokens(words, duration, partial.seconds)
+    : tokenize(words, boundary ?? duration)
+  if (boundary !== undefined) tokens = extendMp3(tokens, boundary, duration)
   if (tokens.length !== d.tokens.length) throw invalid()
   tokens.forEach((t, i) => {
     const saved = d.tokens[i] as Token
@@ -139,6 +161,10 @@ export function openDocument(
       t.keep = saved.keep
     }
   })
+  if (duration !== track.duration) {
+    if (partial && partial.seconds >= track.duration) throw unsafeRecovery()
+    tokens = correctMp3(initial(tokens), duration, track.duration).tokens
+  }
   return {
     tokens,
     partial,
