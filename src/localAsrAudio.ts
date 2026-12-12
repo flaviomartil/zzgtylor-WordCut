@@ -9,7 +9,9 @@ export type Chunk = { text: string; timestamp: [number, number | null] }
 // boundary word. A preview never reads the rest of the source for context.
 export function* windows(start: number, end: number): Generator<AsrWindow> {
   for (let from = start; from < end;) {
-    const left = Math.max(start, from - 2)
+    // The preview may stop mid-word. Give a resumed call the same left
+    // context as a normal window. mergeWindow discards pre-boundary words.
+    const left = Math.max(0, from - 2)
     const to = end - left <= 30 ? end : from + 20
     yield { start: left, end: Math.min(end, to + 2), from, to }
     from = to
@@ -128,4 +130,26 @@ export function quietSplit(samples: Float32Array) {
     }
   }
   return split
+}
+
+// Whisper sometimes stops decoding early or places the last few words in
+// its padded 30 s input. A sustained, active tail merits one smaller-window
+// retry. This is only a retry heuristic, never a reason to cut the source.
+export function activeTail(samples: Float32Array, words: Chunk[]) {
+  let end = 0
+  for (const {
+    timestamp: [a, b],
+  } of words) {
+    if (b !== null && b > a && b * 16000 <= samples.length + 16000) end = Math.max(end, b)
+  }
+  const last = Math.ceil(end * 16000)
+  if (samples.length - last < 4 * 16000) return false
+  let active = 0
+  for (let i = last + 4000; i + 320 <= samples.length; i += 320) {
+    let energy = 0
+    for (let j = i; j < i + 320; j++) energy += samples[j] ** 2
+    // At least 800 ms above -40 dBFS, excluding the edge of the last word.
+    if (energy > 0.0001 * 320 && ++active >= 40) return true
+  }
+  return false
 }

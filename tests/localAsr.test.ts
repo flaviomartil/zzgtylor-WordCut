@@ -9,6 +9,7 @@ import {
   windows,
   decodingLoop,
   quietSplit,
+  activeTail,
 } from '../src/localAsrAudio'
 import type { AudioSource } from '../src/source'
 
@@ -40,7 +41,7 @@ test('Whisper uses overlapping context but never reads past a preview or outside
     let cursor = 60
     for (const slice of windows(60, end)) {
       assert.equal(slice.from, cursor)
-      assert.ok(slice.start >= 60 && slice.end <= end && slice.end - slice.start <= 30)
+      assert.ok(slice.start >= 58 && slice.end <= end && slice.end - slice.start <= 30)
       cursor = slice.to
     }
     assert.equal(cursor, end)
@@ -63,7 +64,7 @@ test('mono mix is bounded and 16 kHz resampling suppresses ultrasonic aliases', 
 })
 
 test('word alignment retains untimed Chinese fragments, shared ticks and punctuation, excludes out-of-window text', () => {
-  const range = [...windows(60, 65)][0]
+  const range = { start: 60, end: 65, from: 60, to: 65 }
   const words = alignedWords(
     [
       { text: ' 我', timestamp: [0, 0] },
@@ -154,7 +155,7 @@ test('GPU loss retries just the current window in WASM and continuation offsets 
   assert.deepEqual(
     words.map((w) => [w.text, w.start]),
     [
-      ['word 1', 63],
+      ['word 1', 61],
       ['word 3', 81],
     ],
   )
@@ -203,4 +204,40 @@ test('ordinary retakes remain available but decoder loops trigger a retry near a
   const samples = new Float32Array(16000 * 20).fill(0.5)
   samples.fill(0, 152000, 153600)
   assert.ok(quietSplit(samples) > 152000 && quietSplit(samples) < 153600)
+})
+
+test('resuming mid-word uses context without duplicating the protected preview prefix', async (t) => {
+  const audio = source(72.6)
+  const window = [...windows(60, audio.duration)][0]
+  assert.equal(window.start, 58)
+  simulate(t, (message, reply) => {
+    if (message.type === 'load') return reply({ type: 'result', chunks: [] })
+    assert.equal(message.pcm.length, Math.round(14.6 * audio.sampleRate))
+    reply({
+      type: 'result',
+      chunks: [
+        { text: '多', timestamp: [1.2, 1.4] },
+        { text: '闻', timestamp: [1.4, 1.9] },
+        { text: '一会儿', timestamp: [1.9, 2.4] },
+        { text: '桂花香', timestamp: [2.4, 3] },
+        { text: '没关系', timestamp: [13.9, 14.8] },
+      ],
+    })
+  })
+  const words = await transcribeLocal(audio, { startSeconds: 60 })
+  assert.deepEqual(
+    words.map((w) => w.text),
+    ['一会儿', '桂花香', '没关系'],
+  )
+  assert.equal(words[0].start, 60)
+  assert.equal(words.at(-1)?.end, 72.6)
+})
+
+test('long active tails warrant a retry but silence and short gaps do not', () => {
+  const samples = new Float32Array(12 * 16000)
+  const word = { text: 'word', timestamp: [0.2, 1.2] as [number, number] }
+  assert.equal(activeTail(samples, [word]), false)
+  samples.fill(0.05, 8 * 16000, 10 * 16000)
+  assert.ok(activeTail(samples, [word, { text: 'padded', timestamp: [25, 25] }]))
+  assert.equal(activeTail(samples, [word, { text: 'final', timestamp: [9, 10] }]), false)
 })

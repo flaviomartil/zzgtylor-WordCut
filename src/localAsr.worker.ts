@@ -1,5 +1,5 @@
 import { env, pipeline, Tensor, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers'
-import { whisperSamples, quietSplit, decodingLoop, type Chunk } from './localAsrAudio'
+import { whisperSamples, quietSplit, activeTail, decodingLoop, type Chunk } from './localAsrAudio'
 import type { AsrRequest, AsrResponse } from './localAsr'
 
 const send = (msg: AsrResponse) => self.postMessage(msg)
@@ -23,9 +23,20 @@ async function load(args: Extract<AsrRequest, { type: 'load' }>) {
   const wasm = env.backends.onnx.wasm!
   wasm.wasmPaths = new URL('./ort/', base).href
   wasm.numThreads = 1
-  const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }
+  type Adapter = {
+    isFallbackAdapter?: boolean
+    info?: { isFallbackAdapter?: boolean; architecture?: string; description?: string }
+  }
+  const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<Adapter | null> } }
   const adapter = args.tryGpu && (await nav.gpu?.requestAdapter().catch(() => null))
-  const device = adapter ? 'webgpu' : 'wasm'
+  // Software GPU adapters do not accelerate inference and can take longer
+  // to compile a single graph than the CPU needs for a full preview.
+  const software =
+    adapter &&
+    (adapter.isFallbackAdapter ||
+      adapter.info?.isFallbackAdapter ||
+      /swiftshader|llvmpipe/i.test([adapter.info?.architecture, adapter.info?.description].join(' ')))
+  const device = adapter && !software ? 'webgpu' : 'wasm'
   const loaded = new Map<string, number>()
   let last = 0
   send({ type: 'loading', device, bytes: 0 })
@@ -77,7 +88,9 @@ async function recognize(samples: Float32Array, retry = true): Promise<Chunk[]> 
     repetition_penalty: 1.03,
   })
   if (Array.isArray(output) || (!output.chunks?.length && output.text.trim())) throw new Error('timings')
-  if (!decodingLoop(output.text)) return output.chunks ?? []
+  const loop = decodingLoop(output.text)
+  const chunks = output.chunks ?? []
+  if (!loop && (!retry || !activeTail(samples, chunks))) return chunks
   if (!retry) throw new Error('loop')
   const split = quietSplit(samples)
   const first = await recognize(samples.subarray(0, split), false)
@@ -90,7 +103,9 @@ async function recognize(samples: Float32Array, retry = true): Promise<Chunk[]> 
     piece.timestamp[0] += offset
     if (piece.timestamp[1] !== null) piece.timestamp[1] += offset
   }
-  return first.concat(second)
+  const recovered = first.concat(second)
+  if (!loop && activeTail(samples, recovered) && recovered.length <= chunks.length) return chunks
+  return recovered
 }
 
 self.onmessage = async ({ data }: MessageEvent<AsrRequest>) => {

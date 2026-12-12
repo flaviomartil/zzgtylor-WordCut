@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page, type TestInfo } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { Input, BlobSource, MP4 } from 'mediabunny'
 
@@ -60,6 +60,59 @@ test('imports a real MP4, applies a rough cut and exports H.264/AAC', async ({ p
   await page.locator('.token').filter({ hasText: 'Well,' }).click()
   await page.keyboard.press('Backspace')
   await expect(page.locator('.token.deleted').filter({ hasText: 'Well,' })).toHaveCount(1)
+  await verifyExport(page, info, true)
+  expect(models).toHaveLength(0)
+  expect(unexpected).toEqual([])
+})
+
+test('60 s local preview protects the tail, resumes after reload and preserves undo', async ({
+  page,
+}, info) => {
+  const { unexpected, models } = await enter(page)
+  await file(page).setInputFiles('public/demo.mp3')
+  await dialog(page).getByRole('checkbox').uncheck()
+  await button(page, 'Try 60 s').click()
+  await expect(button(page, 'Continue transcription')).toBeVisible({ timeout: 120000 })
+  await expect(page.locator('.words').first()).toContainText(/\p{Script=Han}/u)
+  const count = await page.locator('.words [data-idx]').count()
+  await page.locator('.words [data-idx]').first().click()
+  await page.keyboard.press('Backspace')
+  await expect(button(page, 'Undo')).toBeEnabled()
+  await expect(page.locator('.draft-btn.saved')).toBeVisible()
+  await page.reload()
+  await expect(button(page, 'Continue transcription')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('trial.png') })
+  await button(page, 'Continue transcription').click()
+  await Promise.race([
+    expect(page.locator('.preview-banner')).toHaveCount(0, { timeout: 100000 }),
+    dialog(page)
+      .getByRole('alert')
+      .innerText({ timeout: 100000 })
+      .then((text) => {
+        throw new Error(text)
+      }),
+  ])
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(button(page, 'Undo')).toBeEnabled()
+  expect(await page.locator('.words [data-idx]').count()).toBeGreaterThan(count)
+  await button(page, 'Undo').click()
+  await expect(button(page, 'Redo')).toBeEnabled()
+  expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
+  expect(unexpected).toEqual([])
+})
+
+test('model unavailable leaves media local and a visible path to retry', async ({ page }) => {
+  const { unexpected } = await enter(page)
+  await page.context().route('**/models/**', (route) => route.fulfill({ status: 404, body: '' }))
+  await file(page).setInputFiles('public/voice/before.wav')
+  await button(page, 'Transcribe locally').click()
+  await expect(dialog(page).getByRole('alert')).toContainText('No media was uploaded')
+  await expect(button(page, 'Transcribe locally')).toBeEnabled()
+  await expect(button(page, 'On device')).toHaveAttribute('aria-pressed', 'true')
+  expect(unexpected).toEqual([])
+})
+
+async function verifyExport(page: Page, info: TestInfo, reference: boolean) {
   await button(page, 'Export').click()
   await page.screenshot({ path: info.outputPath('mp4.png') })
   const downloaded = Promise.race([
@@ -88,8 +141,12 @@ test('imports a real MP4, applies a rough cut and exports H.264/AAC', async ({ p
     expect(await video?.getDisplayWidth()).toBe(960)
     expect(Math.abs((await video!.computeDuration()) - (await audio!.computeDuration()))).toBeLessThan(0.08)
     const duration = await input.computeDuration()
-    expect(Math.abs(duration - 22.3717)).toBeLessThan(0.08)
-    expect(Math.round((await video!.computeDuration()) * 25)).toEqual(559)
+    expect(duration).toBeLessThan(30)
+    expect(duration).toBeGreaterThan(10)
+    if (reference) {
+      expect(Math.abs(duration - 22.3717)).toBeLessThan(0.08)
+      expect(Math.round((await video!.computeDuration()) * 25)).toEqual(559)
+    }
     console.log(
       'H.264 + AAC video and audio durations',
       await video!.computeDuration(),
@@ -98,45 +155,23 @@ test('imports a real MP4, applies a rough cut and exports H.264/AAC', async ({ p
   } finally {
     input.dispose()
   }
-  expect(models).toHaveLength(0)
-  expect(unexpected).toEqual([])
-})
+}
 
-test('60 s local preview protects the tail, resumes after reload and preserves undo', async ({
+test('transcribes a video, checks the suggested edits and exports it without JSON or a key', async ({
   page,
 }, info) => {
   const { unexpected, models } = await enter(page)
-  await file(page).setInputFiles('public/demo.mp3')
-  await dialog(page).getByRole('checkbox').uncheck()
-  await button(page, 'Try 60 s').click()
-  await expect(button(page, 'Continue transcription')).toBeVisible({ timeout: 120000 })
-  await expect(page.locator('.words').first()).toContainText(/\p{Script=Han}/u)
-  const count = await page.locator('.words [data-idx]').count()
-  await page.locator('.words [data-idx]').first().click()
-  await page.keyboard.press('Backspace')
-  await expect(button(page, 'Undo')).toBeEnabled()
-  await expect(page.locator('.draft-btn.saved')).toBeVisible()
-  await page.reload()
-  await expect(button(page, 'Continue transcription')).toBeVisible()
-  await page.screenshot({ path: info.outputPath('trial.png') })
-  await button(page, 'Continue transcription').click()
-  await expect(page.locator('.preview-banner')).toHaveCount(0, { timeout: 100000 })
-  await expect(dialog(page)).toHaveCount(0)
-  await expect(button(page, 'Undo')).toBeEnabled()
-  expect(await page.locator('.words [data-idx]').count()).toBeGreaterThan(count)
-  await button(page, 'Undo').click()
-  await expect(button(page, 'Redo')).toBeEnabled()
-  expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
-  expect(unexpected).toEqual([])
-})
-
-test('model unavailable leaves media local and a visible path to retry', async ({ page }) => {
-  const { unexpected } = await enter(page)
-  await page.context().route('**/models/**', (route) => route.fulfill({ status: 404, body: '' }))
-  await file(page).setInputFiles('public/voice/before.wav')
+  await file(page).setInputFiles('public/examples/before.mp4')
   await button(page, 'Transcribe locally').click()
-  await expect(dialog(page).getByRole('alert')).toContainText('No media was uploaded')
-  await expect(button(page, 'Transcribe locally')).toBeEnabled()
-  await expect(button(page, 'On device')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog(page).getByRole('heading', { name: 'AI Rough Cut' })).toBeVisible({ timeout: 100000 })
+  await button(page, 'Review edits').click()
+  await expect(dialog(page).getByRole('checkbox').first()).toBeVisible()
+  await page.screenshot({ path: info.outputPath('local-video.png') })
+  await dialog(page)
+    .getByRole('button', { name: /^Apply (all|selected)$/ })
+    .click()
+  await expect(button(page, 'Undo')).toBeEnabled()
+  await verifyExport(page, info, false)
+  expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
   expect(unexpected).toEqual([])
 })

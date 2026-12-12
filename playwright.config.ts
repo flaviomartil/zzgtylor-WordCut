@@ -12,8 +12,10 @@ export default defineConfig({
   use: {
     baseURL: url,
     locale: 'en-US',
+    actionTimeout: 15000,
+    navigationTimeout: 20000,
     channel: executablePath ? undefined : 'chrome',
-    launchOptions: { executablePath },
+    launchOptions: { executablePath, args: process.env.CI ? ['--disable-webgpu'] : [] },
     screenshot: 'only-on-failure',
     viewport: { width: 1366, height: 768 },
   },
