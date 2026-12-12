@@ -324,3 +324,56 @@ dialog.rough-dialog {
     font-size: 0.805rem;
   }
 }
+
+.rough-pages {
+  flex-wrap: wrap;
+}
+.rough-pages select {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid #dcdbe5;
+  border-radius: 6px;
+  padding: 4px;
+  max-width: 150px;
+}
+.rough-list label strong span:not(.rough-mark) {
+  color: #78798b;
+  font-weight: 400;
+}
+.rough-mark {
+  padding: 1px 4px;
+  margin: 0 2px;
+  border-radius: 4px;
+  color: #6138bc;
+  background: #f0ebff;
+  box-decoration-break: clone;
+}
+.rough-list .skipped .rough-mark {
+  color: #575972;
+  background: #efeff5;
+}
+.rough-protected,
+.rough-caution {
+  margin-top: 8px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: #575178;
+  background: #f4f2fe;
+}
+.rough-caution {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: #82500e;
+  background: #fff7e6;
+}
+.rough-caution button {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

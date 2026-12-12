@@ -2,15 +2,20 @@
 
 [Try WordCut](https://zzgtylor.github.io/WordCut/) · [Open issues](https://github.com/zzgtylor/WordCut/issues) · [First contributions](https://github.com/zzgtylor/WordCut/labels/good%20first%20issue) · [Help wanted](https://github.com/zzgtylor/WordCut/labels/help%20wanted)
 
-## Available in 0.3
+## Available in 0.4
 
-- **AI Rough Cut.** Select repeats, fillers and long pauses together, listen before applying, review individual decisions and undo the batch in one step. Local rules work without a key. If you opt into Gemini, it checks retained text for retakes.
+- **[Local transcription](./README.md#local-transcription)** runs Whisper Tiny on the device. Start with the first minute and continue without losing edits. Until then, the rest of the recording stays locked and intact.
+- **[AI Rough Cut](./README.md#try-ai-rough-cut)** can open as soon as transcription finishes. Review repeats, fillers and long pauses, listen to each join and undo the batch in one step. Checking for retakes with Gemini is optional.
+- **[Direct MP4 export](./README.md#export-a-finished-mp4)** renders H.264 video and AAC audio in compatible browsers. XML handoff is still available.
 - **Reproducible edits.** [Listen to a human reader](https://zzgtylor.github.io/WordCut/voice/) and [watch a cut rebuilt from XML](https://zzgtylor.github.io/WordCut/examples/). Both include downloadable inputs, outputs and edit information.
 - **Large-file checks.** [One-, three- and eight-hour WAV runs](./docs/benchmarks.md) cover disk-backed decoding, hashing, seeking, project replay and streaming output in Node. The inputs are generated tones with scripted timings.
 
 ## Next · establish reliability
 
-We will publish a result with the tested version, input description, steps and observed limits alongside each claim. A passing synthetic check does not close a field test.
+For each result, report the tested version, source, steps and observed limits. Two checks matter especially for this release.
+
+1. **Local recognition.** Try the same short English and Mandarin recording on WebGPU and WebAssembly. Compare first-run and cached startup times, names, word boundaries and the join at 60 seconds after resuming.
+2. **Direct video export.** Compare a portrait phone clip and a constant-rate camera clip. Check rotation and sync at the first and last cuts. Record browser, OS, codec support and whether a large export saved to disk.
 
 | Question | Evidence so far | What would close the gap |
 | --- | --- | --- |
@@ -32,4 +37,4 @@ Prioritize failures that lose edits or corrupt timing. Then use the listening an
 
 ## 中文
 
-当前版支持先听粗剪、逐项勾选、一次应用与撤销。接下来先验证真实转写、长时间浏览器会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。
+0.4 版默认在本机转写，可以先试剪一分钟，再继续转写并保留修改。转写后可直接检查粗剪建议，支持的浏览器还能导出 MP4。接下来重点验证本地转写准确率、续转边界、手机竖屏素材和导出后的音画同步，同时继续跟踪真实 Gemini 转写、长时间会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。

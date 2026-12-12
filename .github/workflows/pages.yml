@@ -25,6 +25,18 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Check local transcription, protected drafts and MP4 export in Chrome
+        run: npm run test:browser
+      - name: Save sample render and screenshots for inspection
+        if: always() && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wordcut-browser-checks
+          path: |
+            test-results/**/*.png
+            test-results/**/cut.mp4
+          retention-days: 3
+          if-no-files-found: ignore
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

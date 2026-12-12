@@ -1,4 +1,5 @@
 """Regenerate the fixture from the WordCut source tree and verify the cuts."""
+import argparse
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -89,11 +90,11 @@ def timecodes(path):
     return np.frombuffer(pixels, np.uint8).reshape(-1, 3000).astype(np.int16)
 
 
-def verify(rows):
+def verify(rows, video=AFTER):
     timing(SOURCE, 750)
-    timing(AFTER, 559)
+    timing(video, 559)
     source = timecodes(SOURCE)
-    actual = timecodes(AFTER)
+    actual = timecodes(video)
     expected = np.concatenate([np.arange(a, b) for a, b, _, _ in rows])
     # Match against every source timecode by normalized pixel correlation.
     def normalized(v):
@@ -106,10 +107,20 @@ def verify(rows):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reuse-video", action="store_true", help="keep the original MP4")
+    mode.add_argument("--verify-export", type=Path, metavar="MP4",
+                      help="check an exported City Walks edit without regenerating the example")
+    args = parser.parse_args()
+    if args.verify_export is not None:
+        verify(spans(), args.verify_export.resolve(strict=True))
+        sys.exit(0)
+
     HERE.mkdir(exist_ok=True)
     with TemporaryDirectory() as temp:
         sp.run(["node", "--import", "tsx", "docs/examples/export.mjs", temp], check=True)
-        if "--reuse-video" not in sys.argv:
+        if not args.reuse_video:
             illustrate()
         rows = spans()
         conform(rows, Path(temp) / "edited.wav")

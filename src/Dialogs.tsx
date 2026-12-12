@@ -2,6 +2,9 @@ import { useState, useEffect, useRef } from 'react'
 import {
   Upload,
   Music2,
+  Laptop,
+  Sparkles,
+  Timer,
   FileJson,
   Eye,
   EyeOff,
@@ -16,6 +19,7 @@ import {
 import { type Track, openDocument } from './project'
 import { type Token, type History, tokenize } from './edl'
 import { tr, language, type Language } from './i18n'
+import { partialTokens } from './partial'
 import { Modal } from './Modal'
 import demoWords from './demo.json'
 import demoEnglish from './demo-en.json'
@@ -25,6 +29,7 @@ export type Project = {
   history?: History
   draftId?: string
   unsaved?: boolean
+  previewRough?: boolean
 }
 export type DialogName =
   | 'import'
@@ -37,6 +42,7 @@ export type DialogName =
   | 'retakes'
   | 'notes'
   | 'tail'
+  | 'continue'
   | 'rough'
 const KEY = 'wordcut:gemini-key'
 export const readKey = () => {
@@ -233,7 +239,7 @@ export function Help({ close }: { close: () => void }) {
         <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
           {tr('开源许可', 'Licenses')}
         </a>
-        <span>WordCut · v0.3.0</span>
+        <span>WordCut · v0.4.0</span>
       </div>
     </Modal>
   )
@@ -274,7 +280,9 @@ export function ImportDialog({
 }) {
   const [media, setMedia] = useState<File | undefined>(files.find((f) => !isJson(f)))
   const [data, setData] = useState<File | undefined>(files.find(isJson))
-  const [local, setLocal] = useState(!!data)
+  const [mode, setMode] = useState<'device' | 'gemini' | 'json'>(data ? 'json' : 'device')
+  const [spoken, setSpoken] = useState<'auto' | 'zh' | 'en'>('auto')
+  const [rough, setRough] = useState(true)
   const [key, setKey] = useState(readKey)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
@@ -291,7 +299,7 @@ export function ImportDialog({
     if (audio) setMedia(audio)
     if (doc) {
       setData(doc)
-      setLocal(true)
+      setMode('json')
     }
   }
   function cancel() {
@@ -299,7 +307,7 @@ export function ImportDialog({
     ab.current = null
     setStatus('')
   }
-  async function start(demo?: Language) {
+  async function start(demo?: Language, trial = false) {
     if (ab.current) return
     const controller = (ab.current = new AbortController()),
       signal = controller.signal
@@ -325,7 +333,7 @@ export function ImportDialog({
       }
       const { makeTrack, transcriptionAudio } = await import('./media')
       signal.throwIfAborted()
-      if (local && data) {
+      if (mode === 'json' && data) {
         const doc = JSON.parse(await data.text())
         if (media) track = await makeTrack(media, false, signal, progress)
         else if (current && (doc?.audio?.sha256 === current.hash || Array.isArray(doc))) track = current
@@ -339,15 +347,35 @@ export function ImportDialog({
             ),
           )
         const opened = openDocument(doc, track)
-        commit({ track: { ...track, title: opened.title }, tokens: opened.tokens, unsaved: true })
-      } else if (media && key.trim() && !local) {
+        commit({
+          track: { ...track, title: opened.title, partial: opened.partial },
+          tokens: opened.tokens,
+          unsaved: true,
+        })
+      } else if (media && mode === 'device') {
+        track = await makeTrack(media, false, signal, progress)
+        const seconds = trial && track.duration > 60 ? 60 : undefined
+        const { transcribeLocal } = await import('./localAsr')
+        signal.throwIfAborted()
+        const words = await transcribeLocal(track.buffer, {
+          signal,
+          language: spoken,
+          maxSeconds: seconds,
+          onProgress: progress,
+        })
+        if (seconds) track.partial = { seconds, language: spoken }
+        const tokens = seconds
+          ? partialTokens(words, track.duration, seconds)
+          : tokenize(words, track.duration)
+        commit({ track, tokens, unsaved: true, previewRough: rough })
+      } else if (media && key.trim() && mode === 'gemini') {
         storeKey(key)
         track = await makeTrack(media, false, signal, progress)
         const file = await transcriptionAudio(track, signal, progress)
         signal.throwIfAborted()
         const { transcribe } = await import('./gemini')
         const words = await transcribe(file, key, progress, signal, track.duration, (s) => warnings.push(s))
-        commit({ track, tokens: tokenize(words, track.duration), unsaved: true })
+        commit({ track, tokens: tokenize(words, track.duration), unsaved: true, previewRough: rough })
       }
     } catch (e) {
       if (!signal.aborted) setError([message(e), ...warnings].join(' '))
@@ -361,6 +389,7 @@ export function ImportDialog({
   }
   return (
     <Modal
+      className="import-dialog"
       title={tr('导入音频或视频', 'Import media')}
       close={() => {
         cancel()
@@ -368,26 +397,28 @@ export function ImportDialog({
       }}
     >
       <div className="tabs">
-        <button
-          aria-pressed={!local}
-          disabled={!!status}
-          onClick={() => {
-            setError('')
-            setLocal(false)
-          }}
-        >
-          {tr('Gemini 转写', 'Transcribe')}
-        </button>
-        <button
-          aria-pressed={local}
-          disabled={!!status}
-          onClick={() => {
-            setError('')
-            setLocal(true)
-          }}
-        >
-          {tr('本地项目 / JSON', 'Project / JSON')}
-        </button>
+        {(['device', 'gemini', 'json'] as const).map((option) => (
+          <button
+            key={option}
+            disabled={!!status}
+            aria-pressed={mode === option}
+            onClick={() => {
+              setError('')
+              setMode(option)
+            }}
+          >
+            {option === 'device' ? (
+              <>
+                <Laptop size={15} />
+                {tr('本地转写', 'On device')}
+              </>
+            ) : option === 'gemini' ? (
+              'Gemini'
+            ) : (
+              tr('项目 / JSON', 'Project / JSON')
+            )}
+          </button>
+        ))}
       </div>
       <div
         onDragOver={(e) => {
@@ -436,7 +467,35 @@ export function ImportDialog({
             e.target.value = ''
           }}
         />
-        {local ? (
+        {mode === 'device' ? (
+          <>
+            <div className="local-engine">
+              <div>
+                <strong>Whisper Tiny</strong>
+                <span>{tr('免密钥', 'No key')}</span>
+              </div>
+              <label>
+                {tr('录音语言', 'Speech')}
+                <select
+                  disabled={!!status}
+                  value={spoken}
+                  onChange={(e) => setSpoken(e.target.value as typeof spoken)}
+                >
+                  <option value="auto">{tr('自动识别', 'Auto-detect')}</option>
+                  <option value="zh">{tr('中文', 'Chinese')}</option>
+                  <option value="en">{tr('英语', 'English')}</option>
+                </select>
+              </label>
+            </div>
+            <p className="privacy">
+              <LockKeyhole size={16} />
+              {tr(
+                '音视频不上传。首次转写从本站下载约 65 MB 模型和运行文件，浏览器可缓存。逐词时间为估计值，剪辑前建议试听。',
+                'Your media stays on this device. The first run fetches about 65 MB from this site and caches the model when possible. Check cuts by ear as word times are approximate.',
+              )}
+            </p>
+          </>
+        ) : mode === 'json' ? (
           <>
             <button className="choose" disabled={!!status} onClick={() => json.current?.click()}>
               <FileJson size={19} />
@@ -463,10 +522,22 @@ export function ImportDialog({
           </>
         )}
       </div>
-      <p className="privacy">
+      {mode !== 'json' && (
+        <label className="auto-rough">
+          <input
+            type="checkbox"
+            checked={rough}
+            disabled={!!status}
+            onChange={(e) => setRough(e.target.checked)}
+          />
+          {tr('转写后预览智能粗剪', 'Preview rough cut after transcription')}
+          <Sparkles size={15} />
+        </label>
+      )}
+      <p className="local-save">
         {tr(
-          '原文件与剪辑记录将保存在此浏览器的草稿箱。',
-          'The original file and edits are saved in this browser’s drafts.',
+          '原文件与剪辑记录会自动保存到浏览器草稿箱。',
+          'This browser saves your original file and edits in Drafts.',
         )}
       </p>
       {hasEdits && (
@@ -487,20 +558,40 @@ export function ImportDialog({
           </button>
         </div>
       ) : (
-        <div className="actions demo-chooser">
-          <Headphones size={16} />
-          <button className="link" onClick={() => start('zh')}>
-            {tr('中文示例', '中文')}
-          </button>
-          <button className="link" onClick={() => start('en')}>
-            {tr('英文示例', 'EN demo')}
-          </button>
+        <div className="actions import-actions">
+          <div className="demo-links">
+            <Headphones size={16} />
+            <button className="link" onClick={() => start('zh')}>
+              {tr('中文示例', '中文')}
+            </button>
+            <button className="link" onClick={() => start('en')}>
+              {tr('英文示例', 'EN demo')}
+            </button>
+          </div>
+          {mode === 'device' && (
+            <button
+              className="btn"
+              disabled={!media}
+              onClick={() => start(undefined, true)}
+              title={tr(
+                '只转写前 60 秒，可以稍后继续。短素材会完整转写。',
+                'Transcribe the first minute and continue later. Shorter files are transcribed in full.',
+              )}
+            >
+              <Timer size={15} />
+              {tr('试剪前 60 秒', 'Try 60 s')}
+            </button>
+          )}
           <button
             className="btn primary"
-            disabled={local ? !data : !media || !key.trim()}
+            disabled={mode === 'json' ? !data : !media || (mode === 'gemini' && !key.trim())}
             onClick={() => start()}
           >
-            {local ? tr('打开项目', 'Open project') : tr('上传并转写', 'Transcribe')}
+            {mode === 'json'
+              ? tr('打开项目', 'Open project')
+              : mode === 'device'
+                ? tr('本地转写', 'Transcribe locally')
+                : tr('上传并转写', 'Upload & transcribe')}
           </button>
         </div>
       )}

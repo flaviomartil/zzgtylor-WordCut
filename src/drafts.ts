@@ -1,6 +1,7 @@
 import { TAIL_LIMIT, type History, type Patch, type Token } from './edl'
 import { tr, type Language } from './i18n'
 import type { Track } from './project'
+import { checkPartial, readPartial, type PartialTranscript } from './partial'
 
 export interface DraftProject {
   draftId: string
@@ -22,6 +23,7 @@ export interface DraftSummary {
   lastModified: number
   demo: boolean
   demoLang?: Language
+  partial?: PartialTranscript
   count: number
 }
 
@@ -126,8 +128,8 @@ async function transact<T>(
   }
 }
 
-// The source Blob and static word geometry are written once. Changes to a long
-// recording rewrite only mutable flags, speaker references and the undo/redo log.
+// Only completing a preview replaces word geometry. Ordinary edits rewrite
+// just the mutable flags, speaker references and the undo/redo log.
 function snapshot({ tokens, undo, redo }: History) {
   const deleted = new Uint8Array(tokens.length),
     speakers = new Uint32Array(tokens.length)
@@ -154,6 +156,7 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
     !Array.isArray(state.gaps)
   )
     throw damaged()
+  const partial = readPartial(meta.partial, meta.duration)
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i],
       speaker = state.names[state.speakers[i]]
@@ -169,11 +172,12 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
       typeof t.text !== 'string'
     )
       throw damaged()
-    if (i === tokens.length - 1 && t.kind === 'pause' && t.end - t.start > TAIL_LIMIT + 1e-7)
+    if (i === tokens.length - 1 && t.kind === 'pause' && (partial || t.end - t.start > TAIL_LIMIT + 1e-7))
       t.protected = true
     t.speaker = speaker
     t.deleted = !t.protected && !!state.deleted[i]
   }
+  if (partial) checkPartial(tokens, meta.duration, partial.seconds)
   for (const [i, keep] of state.gaps) {
     const t = tokens[i]
     if (t?.kind !== 'pause' || !Number.isFinite(keep) || keep <= 0 || keep >= t.end - t.start)
@@ -197,6 +201,7 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
       return (
         Number.isInteger(i) &&
         t?.kind === 'pause' &&
+        !t.protected &&
         p.keep < t.end - t.start &&
         (prior === null || (Number.isFinite(prior) && prior > p.keep && prior < t.end - t.start))
       )
@@ -206,7 +211,9 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
     return (
       p &&
       Array.isArray(p.indices) &&
-      p.indices.every((i) => Number.isInteger(i) && tokens[i]) &&
+      p.indices.every(
+        (i) => Number.isInteger(i) && tokens[i] && (p.type === 'rename' || !tokens[i].protected),
+      ) &&
       (p.type === 'toggle' ||
         (p.type === 'rough' && validRough(p)) ||
         (p.type === 'rename' && typeof p.from === 'string' && typeof p.to === 'string') ||
@@ -232,21 +239,36 @@ export async function saveDraft(
 ): Promise<number> {
   const { file, hash } = track
   if (!file?.size || !hash || !history.tokens.length) throw damaged()
+  const partial = readPartial(track.partial, track.duration)
+  if (partial) checkPartial(history.tokens, track.duration, partial.seconds)
   const current = snapshot(history)
-  return transact('readwrite', revision ? ['drafts', 'edits'] : STORES, ({ read, store }, result) => {
+  const stores = revision ? ['drafts', 'edits', 'scripts'] : STORES
+  return transact('readwrite', stores, ({ read, store }, result) => {
     const index = store('drafts')
     read(index.get(id), (old?: DraftSummary) => {
+      const boundary = old?.partial?.seconds
+      const completed = boundary !== undefined && !partial
       if (
         (old?.revision ?? 0) !== revision ||
-        (old && (old.hash !== hash || old.count !== history.tokens.length))
+        (old && old.hash !== hash) ||
+        (old &&
+          !completed &&
+          (old.count !== history.tokens.length ||
+            old.partial?.seconds !== partial?.seconds ||
+            old.partial?.language !== partial?.language))
       )
         throw conflict()
+      if (completed && !history.tokens.some((t) => t.kind === 'word' && t.end > boundary)) throw damaged()
       if (!old) {
         const media = store('media')
         read(media.getKey(hash), (key) => {
           if (key === undefined) media.add(file.slice(0, file.size, file.type), hash)
         })
-        store('scripts').add(
+      }
+      // A single word can replace the preview lock without changing the count.
+      // Replace the script, edits and marker atomically, retaining the same Blob.
+      if (!old || completed || (partial && track.duration !== old.duration)) {
+        store('scripts').put(
           history.tokens.map(({ start, end, text, kind, protected: guard }) => ({
             start,
             end,
@@ -272,6 +294,7 @@ export async function saveDraft(
         lastModified: file.lastModified,
         demo: track.demo,
         demoLang: track.demoLang,
+        partial,
         count: history.tokens.length,
       }
       store('edits').put(current, id)
@@ -368,8 +391,10 @@ export async function loadDraft(
       })
     })
     signal?.throwIfAborted()
+    const partial = readPartial(row.partial, track.duration)
+    if (partial) history.tokens.at(-1)!.end = track.duration
     return {
-      track: { ...track, title: row.title, demoLang: row.demoLang },
+      track: { ...track, title: row.title, demoLang: row.demoLang, partial },
       history,
       tokens: history.tokens,
       draftId: id,

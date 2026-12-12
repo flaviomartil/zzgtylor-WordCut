@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { defaultFillers, fillerWords, fillerKey, type Token, type Plan, fmt } from './edl'
 import { tr } from './i18n'
+import { selectedFiller } from './rough'
 import { slider } from './Timeline'
 import type { Suggestion } from './ai'
 interface Props {
@@ -25,6 +26,7 @@ interface Props {
   clear: (indices: number[]) => void
   shorten: (indices: number[], keep: number) => void
   sample: boolean
+  localRetakes?: boolean
   opened: boolean
   close: () => void
   ai: (v: 'retakes' | 'notes') => void
@@ -40,6 +42,7 @@ export function Tools({
   clear,
   shorten,
   sample,
+  localRetakes,
   opened,
   close,
   ai,
@@ -60,10 +63,11 @@ export function Tools({
   )
   const list = useMemo(() => {
     const map = new Map<string, number[]>()
+    const allowed = new Set(fillerWords)
     tokens.forEach((t, i) => {
       if (t.deleted || t.kind !== 'word') return
       const key = fillerKey(t)
-      if (!fillerWords.includes(key)) return
+      if (!selectedFiller(tokens, i, allowed)) return
       if (!map.has(key)) map.set(key, [])
       map.get(key)!.push(i)
     })
@@ -228,7 +232,13 @@ export function Tools({
                 <Sparkles size={16} />
               </span>
               <h3>{tr('AI 助手', 'AI tools')}</h3>
-              <small>{sample ? tr('免密钥示例', 'Demo · No key') : 'Gemini'}</small>
+              <small>
+                {sample
+                  ? tr('免密钥示例', 'Demo · No key')
+                  : localRetakes
+                    ? tr('本地 + 可选云端', 'Local + cloud')
+                    : 'Gemini'}
+              </small>
             </div>
             <button
               className="ai-link"
@@ -239,7 +249,9 @@ export function Tools({
               }}
             >
               <ScanText size={16} />
-              {tr('AI 标记重录与废话句', 'Find retakes')}
+              {localRetakes
+                ? tr('本地查找重录', 'Find retakes locally')
+                : tr('AI 标记重录与废话句', 'Find retakes')}
             </button>
             <button
               className="ai-link"
@@ -251,6 +263,7 @@ export function Tools({
             >
               <ListMusic size={17} />
               {tr('生成播客章节', 'Generate show notes')}
+              {localRetakes && <small>Gemini</small>}
             </button>
             {/* Demo suggestions already have review actions beside the selected words. */}
             {!sample && suggestions.length > 0 && (

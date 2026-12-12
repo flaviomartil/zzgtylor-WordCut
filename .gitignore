@@ -7,3 +7,9 @@ coverage/
 .DS_Store
 .env*
 *.wordcut.json
+
+# Generated and verified by npm run prepare:local
+/public/models/
+/public/ort/
+/test-results/
+/playwright-report/

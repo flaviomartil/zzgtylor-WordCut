@@ -2,6 +2,7 @@ import { tokenize, type Word, type Token } from './edl'
 import { tr } from './i18n'
 import { digestBlob } from './mediaHash'
 import type { AudioSource } from './source'
+import { partialTokens, readPartial, type PartialTranscript } from './partial'
 
 export interface Track {
   title: string
@@ -14,6 +15,7 @@ export interface Track {
   video?: { width: number; height: number; fps: number }
   audio?: { sampleRate: number; numberOfChannels: number }
   demoLang?: 'zh' | 'en'
+  partial?: PartialTranscript
 }
 
 /** Send the immutable File handle, never the user's file contents as one giant ArrayBuffer. */
@@ -61,7 +63,9 @@ export function projectData(track: Track, tokens: Token[]) {
   return JSON.stringify(
     {
       format: 'wordcut-edl',
-      version: 2,
+      // Older readers would offer an unprocessed tail as removable silence.
+      version: track.partial ? 3 : 2,
+      partial: readPartial(track.partial, track.duration),
       title: track.title,
       audio: { name: track.name, sha256: track.hash, duration: track.duration },
       tokens,
@@ -70,7 +74,10 @@ export function projectData(track: Track, tokens: Token[]) {
     2,
   )
 }
-export function openDocument(doc: unknown, track: Track) {
+export function openDocument(
+  doc: unknown,
+  track: Track,
+): { title: string; tokens: Token[]; partial?: PartialTranscript } {
   if (Array.isArray(doc)) {
     if (doc.some((w, i) => !w || w.start < (doc[i - 1]?.start || 0) || w.end > track.duration + 0.25))
       throw new Error(
@@ -82,7 +89,7 @@ export function openDocument(doc: unknown, track: Track) {
     return { title: track.title, tokens: tokenize(doc as Word[], track.duration) }
   }
   const d = doc as ReturnType<typeof JSON.parse>
-  if (!d || d.format !== 'wordcut-edl' || ![1, 2].includes(d.version) || !Array.isArray(d.tokens))
+  if (!d || d.format !== 'wordcut-edl' || ![1, 2, 3].includes(d.version) || !Array.isArray(d.tokens))
     throw new Error(
       tr(
         '请选择 WordCut 项目，或带有秒级 start、end 和 text 字段的 JSON 数组。',
@@ -96,12 +103,15 @@ export function openDocument(doc: unknown, track: Track) {
         'Media does not match this project. Please select its original file.',
       ),
     )
-  const tokens = tokenize(
-    d.tokens.filter((t: Token) => t?.kind === 'word'),
-    track.duration,
-  )
   const invalid = () =>
     new Error(tr('剪辑区间已损坏或与媒体不匹配。', 'Invalid edit ranges or mismatched media.'))
+  const partial = readPartial(d.partial, track.duration)
+  if ((d.version === 3) !== !!partial) throw invalid()
+  const words = d.tokens.filter((t: Token) => t?.kind === 'word')
+  if (partial && words.some((w: Word) => w.end > partial.seconds)) throw invalid()
+  const tokens = partial
+    ? partialTokens(words, track.duration, partial.seconds)
+    : tokenize(words, track.duration)
   if (tokens.length !== d.tokens.length) throw invalid()
   tokens.forEach((t, i) => {
     const saved = d.tokens[i] as Token
@@ -118,7 +128,7 @@ export function openDocument(doc: unknown, track: Track) {
     // Recompute protection from the media length. Never trust a saved deletion on an untranscribed tail.
     if (t.protected) return
     t.deleted = saved.deleted
-    if (d.version === 2 && saved.keep !== undefined) {
+    if (d.version >= 2 && saved.keep !== undefined) {
       if (
         t.kind !== 'pause' ||
         !Number.isFinite(saved.keep) ||
@@ -131,6 +141,7 @@ export function openDocument(doc: unknown, track: Track) {
   })
   return {
     tokens,
+    partial,
     title: typeof d.title === 'string' && d.title.trim() ? d.title.trim().slice(0, 120) : track.title,
   }
 }

@@ -1,0 +1,206 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { transcribeLocal, type AsrRequest, type AsrResponse } from '../src/localAsr'
+import {
+  alignedWords,
+  mergeWindow,
+  readMono,
+  whisperSamples,
+  windows,
+  decodingLoop,
+  quietSplit,
+} from '../src/localAsrAudio'
+import type { AudioSource } from '../src/source'
+
+function source(duration: number, rate = 24000): AudioSource {
+  return {
+    sampleRate: rate,
+    numberOfChannels: 2,
+    length: Math.round(rate * duration),
+    duration,
+    peaks: new Float32Array(),
+    async read(start, end) {
+      assert.ok(start >= 0 && end <= this.length && end - start <= rate * 2)
+      return [new Float32Array(end - start).fill(0.6), new Float32Array(end - start).fill(0.2)]
+    },
+  }
+}
+
+test('Whisper uses overlapping context but never reads past a preview or outside the source', () => {
+  const ranges = [...windows(0, 60)]
+  assert.deepEqual(
+    ranges.map(({ start, end }) => [start, end]),
+    [
+      [0, 22],
+      [18, 42],
+      [38, 60],
+    ],
+  )
+  for (const end of [60.2, 61, 90, 91.5, 8 * 3600 + 0.2]) {
+    let cursor = 60
+    for (const slice of windows(60, end)) {
+      assert.equal(slice.from, cursor)
+      assert.ok(slice.start >= 60 && slice.end <= end && slice.end - slice.start <= 30)
+      cursor = slice.to
+    }
+    assert.equal(cursor, end)
+  }
+})
+
+test('mono mix is bounded and 16 kHz resampling suppresses ultrasonic aliases', async () => {
+  const audio = source(3, 44100)
+  const data = await readMono(audio, [...windows(0, 3)][0])
+  const mono = whisperSamples(data, audio.sampleRate)
+  assert.equal(mono.length, 3 * 16000)
+  assert.ok(Math.abs(mono[100] - 0.4) < 0.00001)
+  assert.equal(mono.every(Number.isFinite), true)
+  const high = Float32Array.from({ length: 48000 }, (_, i) => Math.sin((i * Math.PI) / 2))
+  assert.ok(
+    whisperSamples(high, 48000)
+      .slice(40, -40)
+      .every((x) => Math.abs(x) < 0.001),
+  )
+})
+
+test('word alignment retains untimed Chinese fragments, shared ticks and punctuation, excludes out-of-window text', () => {
+  const range = [...windows(60, 65)][0]
+  const words = alignedWords(
+    [
+      { text: ' 我', timestamp: [0, 0] },
+      { text: '们', timestamp: [0, 0.4] },
+      { text: '！', timestamp: [0.4, 0.4] },
+      { text: ' you', timestamp: [1, 1] },
+      { text: ' get', timestamp: [1, 1.3] },
+      { text: 'right', timestamp: [4, 6] },
+      { text: 'phantom', timestamp: [5.1, 6] },
+      { text: 'invalid', timestamp: [NaN, NaN] },
+    ],
+    range,
+    'A',
+  )
+  assert.deepEqual(
+    words.map((w) => [w.text, w.start, w.end]),
+    [
+      ['我们！', 60, 60.4],
+      ['you get', 61, 61.3],
+      ['right', 64, 65],
+    ],
+  )
+})
+
+test('two overlapping Whisper calls keep one common word despite timestamp shift, and retain real repeats', () => {
+  const word = (text: string, start: number) => ({ text, start, end: start + 0.2, speaker: 'A' })
+  const out = [word('Before', 18), word('Wait,', 19.8), word('wait', 20.4), word('wrong', 21)]
+  mergeWindow(out, [word('wait', 19.95), word('wait', 20.44), word('right', 21)], 20)
+  assert.deepEqual(
+    out.map((w) => w.text),
+    ['Before', 'Wait,', 'wait', 'right'],
+  )
+  mergeWindow(out, [word('new', 39.2), word('next', 40.1)], 40)
+  assert.deepEqual(
+    out.map((w) => w.text),
+    ['Before', 'Wait,', 'wait', 'right', 'next'],
+  )
+})
+
+function simulate(t: TestContext, respond: (message: AsrRequest, reply: (v: AsrResponse) => void) => void) {
+  const state = { opened: 0, closed: 0 }
+  class FakeWorker {
+    constructor() {
+      state.opened++
+    }
+    onmessage?: (e: { data: AsrResponse }) => void
+    postMessage(message: AsrRequest) {
+      respond(message, (data) => queueMicrotask(() => this.onmessage?.({ data })))
+    }
+    terminate() {
+      state.closed++
+    }
+  }
+  for (const [key, value] of Object.entries({
+    Worker: FakeWorker,
+    document: { baseURI: 'https://example.org/WordCut/' },
+  })) {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    t.after(() => {
+      if (prev) Object.defineProperty(globalThis, key, prev)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  return state
+}
+
+test('GPU loss retries just the current window in WASM and continuation offsets stay absolute', async (t) => {
+  let runs = 0
+  const loads: boolean[] = []
+  const state = simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      loads.push(msg.tryGpu)
+      reply({ type: 'loading', device: msg.tryGpu ? 'webgpu' : 'wasm', bytes: 100 })
+      reply({ type: 'result', chunks: [] })
+    } else {
+      runs++
+      if (runs === 2) return reply({ type: 'error' })
+      reply({ type: 'result', chunks: [{ text: 'word ' + runs, timestamp: [3, 4] }] })
+    }
+  })
+  const progress: string[] = []
+  const words = await transcribeLocal(source(100), {
+    startSeconds: 60,
+    onProgress: (p) => progress.push(p),
+  })
+  assert.deepEqual(loads, [true, false])
+  assert.deepEqual(
+    words.map((w) => [w.text, w.start]),
+    [
+      ['word 1', 63],
+      ['word 3', 81],
+    ],
+  )
+  assert.equal(state.opened, 2)
+  assert.equal(state.closed, 2)
+  assert.equal(
+    progress.some((p) => p.includes('WebGPU')),
+    true,
+  )
+  assert.equal(
+    progress.some((p) => p.includes('WASM')),
+    true,
+  )
+  assert.match(progress.at(-1)!, /100%/)
+})
+
+test('cancel terminates an in-flight inference without returning a partial transcript', async (t) => {
+  const ctrl = new AbortController()
+  const state = simulate(t, (msg, reply) => {
+    if (msg.type === 'load') reply({ type: 'result', chunks: [] })
+    else ctrl.abort()
+  })
+  await assert.rejects(transcribeLocal(source(90), { signal: ctrl.signal, maxSeconds: 60 }), {
+    name: 'AbortError',
+  })
+  assert.deepEqual(state, { opened: 1, closed: 1 })
+  await assert.rejects(transcribeLocal(source(90), { signal: ctrl.signal }), { name: 'AbortError' })
+  assert.equal(state.opened, 1)
+})
+
+test('WASM model failure is terminal and does not start any network fallback', async (t) => {
+  const state = simulate(t, (msg, reply) => {
+    assert.equal(msg.type, 'load')
+    reply({ type: 'loading', device: 'wasm', bytes: 0 })
+    reply({ type: 'error' })
+  })
+  await assert.rejects(transcribeLocal(source(90)), /Whisper/)
+  assert.deepEqual(state, { opened: 1, closed: 1 })
+})
+
+test('ordinary retakes remain available but decoder loops trigger a retry near a quiet boundary', () => {
+  assert.equal(decodingLoop('Wait, let me start over. Wait, let me start over.'), false)
+  assert.equal(decodingLoop('好好好好好。'), false)
+  assert.ok(decodingLoop('我以為'.repeat(28)))
+  assert.ok(decodingLoop('Thank you! '.repeat(16)))
+  const samples = new Float32Array(16000 * 20).fill(0.5)
+  samples.fill(0, 152000, 153600)
+  assert.ok(quietSplit(samples) > 152000 && quietSplit(samples) < 153600)
+})

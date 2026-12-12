@@ -1,0 +1,23 @@
+.export-panel .export-video {
+  grid-column: 1 / -1;
+  padding-block: 10px;
+}
+.export-video span {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+.export-video > svg:last-child {
+  top: 50%;
+  right: 14px;
+  transform: translateY(-50%);
+}
+.export-partial {
+  margin: 0 0 12px;
+}
+.movie-settings > div {
+  flex-wrap: wrap;
+}
+.movie-settings .privacy {
+  margin-top: 0;
+}

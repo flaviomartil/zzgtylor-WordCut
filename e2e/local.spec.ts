@@ -1,0 +1,142 @@
+import { test, expect, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { Input, BlobSource, MP4 } from 'mediabunny'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const dialog = (page: Page) => page.getByRole('dialog')
+const file = (page: Page) => page.locator('.import-dialog input[type=file]').first()
+async function enter(page: Page) {
+  const unexpected: string[] = []
+  const models: string[] = []
+  page.context().on('request', (request) => {
+    const url = new URL(request.url())
+    if (!['http:', 'https:'].includes(url.protocol)) return
+    if (url.origin !== 'http://127.0.0.1:4198' || request.method() !== 'GET') unexpected.push(request.url())
+    if (url.pathname.includes('/models/')) models.push(url.pathname)
+  })
+  page.on('requestfailed', (r) =>
+    console.log('Network error', r.url().slice(0, 170), r.failure()?.errorText),
+  )
+  page.on('pageerror', (e) => console.log('page error', e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') console.log('error', m.text().slice(0, 200))
+  })
+  await page.goto('./')
+  await button(page, 'Import').click()
+  await expect(button(page, 'On device')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog(page).locator('input[type=password]')).toHaveCount(0)
+  expect(models).toHaveLength(0)
+  return { unexpected, models }
+}
+
+test('transcribes a LibriSpeech recording on device without a key or outgoing media', async ({
+  page,
+}, info) => {
+  const { unexpected, models } = await enter(page)
+  await file(page).setInputFiles('public/voice/before.wav')
+  await page.screenshot({ path: info.outputPath('import.png') })
+  await button(page, 'Transcribe locally').click()
+  await expect(dialog(page).getByRole('heading', { name: 'AI Rough Cut' })).toBeVisible({ timeout: 100000 })
+  await dialog(page).getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.locator('.words').first()).toContainText(/after|all|and|his|the/i)
+  expect(await page.locator('.words [data-idx]').count()).toBeGreaterThan(5)
+  expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
+  expect(unexpected).toEqual([])
+  await page.screenshot({ path: info.outputPath('speech.png') })
+})
+
+test('imports a real MP4, applies a rough cut and exports H.264/AAC', async ({ page }, info) => {
+  const { unexpected, models } = await enter(page)
+  await file(page).setInputFiles('public/examples/before.mp4')
+  await button(page, 'Project / JSON').click()
+  await dialog(page).locator('input[type=file]').last().setInputFiles('public/examples/words.json')
+  await button(page, 'Open project').click()
+  await expect(dialog(page)).toHaveCount(0)
+  await button(page, 'AI Rough Cut').click()
+  await page.screenshot({ path: info.outputPath('rough.png') })
+  await button(page, 'Apply all').click()
+  await expect(button(page, 'Undo')).toBeEnabled()
+  // The public 559-frame case study also cuts “Well,” before the retake.
+  await page.locator('.token').filter({ hasText: 'Well,' }).click()
+  await page.keyboard.press('Backspace')
+  await expect(page.locator('.token.deleted').filter({ hasText: 'Well,' })).toHaveCount(1)
+  await button(page, 'Export').click()
+  await page.screenshot({ path: info.outputPath('mp4.png') })
+  const downloaded = Promise.race([
+    page.waitForEvent('download', { timeout: 100000 }),
+    dialog(page)
+      .getByRole('alert')
+      .innerText({ timeout: 100000 })
+      .then((text) => {
+        throw new Error(text)
+      }),
+  ])
+  await button(page, 'Export MP4').click()
+  const download = await downloaded
+  expect(download.suggestedFilename()).toMatch(/-edited\.mp4$/)
+  const path = info.outputPath('cut.mp4')
+  await download.saveAs(path)
+  const input = new Input({
+    formats: [MP4],
+    source: new BlobSource(new Blob([new Uint8Array(await readFile(path))])),
+  })
+  try {
+    const video = await input.getPrimaryVideoTrack()
+    const audio = await input.getPrimaryAudioTrack()
+    expect(await video?.getCodec()).toBe('avc')
+    expect(await audio?.getCodec()).toBe('aac')
+    expect(await video?.getDisplayWidth()).toBe(960)
+    expect(Math.abs((await video!.computeDuration()) - (await audio!.computeDuration()))).toBeLessThan(0.08)
+    const duration = await input.computeDuration()
+    expect(Math.abs(duration - 22.3717)).toBeLessThan(0.08)
+    expect(Math.round((await video!.computeDuration()) * 25)).toEqual(559)
+    console.log(
+      'H.264 + AAC video and audio durations',
+      await video!.computeDuration(),
+      await audio!.computeDuration(),
+    )
+  } finally {
+    input.dispose()
+  }
+  expect(models).toHaveLength(0)
+  expect(unexpected).toEqual([])
+})
+
+test('60 s local preview protects the tail, resumes after reload and preserves undo', async ({
+  page,
+}, info) => {
+  const { unexpected, models } = await enter(page)
+  await file(page).setInputFiles('public/demo.mp3')
+  await dialog(page).getByRole('checkbox').uncheck()
+  await button(page, 'Try 60 s').click()
+  await expect(button(page, 'Continue transcription')).toBeVisible({ timeout: 120000 })
+  await expect(page.locator('.words').first()).toContainText(/\p{Script=Han}/u)
+  const count = await page.locator('.words [data-idx]').count()
+  await page.locator('.words [data-idx]').first().click()
+  await page.keyboard.press('Backspace')
+  await expect(button(page, 'Undo')).toBeEnabled()
+  await expect(page.locator('.draft-btn.saved')).toBeVisible()
+  await page.reload()
+  await expect(button(page, 'Continue transcription')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('trial.png') })
+  await button(page, 'Continue transcription').click()
+  await expect(page.locator('.preview-banner')).toHaveCount(0, { timeout: 100000 })
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(button(page, 'Undo')).toBeEnabled()
+  expect(await page.locator('.words [data-idx]').count()).toBeGreaterThan(count)
+  await button(page, 'Undo').click()
+  await expect(button(page, 'Redo')).toBeEnabled()
+  expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
+  expect(unexpected).toEqual([])
+})
+
+test('model unavailable leaves media local and a visible path to retry', async ({ page }) => {
+  const { unexpected } = await enter(page)
+  await page.context().route('**/models/**', (route) => route.fulfill({ status: 404, body: '' }))
+  await file(page).setInputFiles('public/voice/before.wav')
+  await button(page, 'Transcribe locally').click()
+  await expect(dialog(page).getByRole('alert')).toContainText('No media was uploaded')
+  await expect(button(page, 'Transcribe locally')).toBeEnabled()
+  await expect(button(page, 'On device')).toHaveAttribute('aria-pressed', 'true')
+  expect(unexpected).toEqual([])
+})

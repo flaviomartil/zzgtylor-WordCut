@@ -148,7 +148,7 @@ function mediaUrl(fileName: string, path?: string) {
 }
 
 type Segment = { offset: number; source: number; length: number }
-function frameEdits(plan: Plan, duration: number, rate: Rate) {
+export function frameEdits(plan: Plan, duration: number, rate: Rate) {
   const frame = (seconds: number) => Math.round((seconds * rate.numerator) / rate.denominator)
   const sourceLength = frame(duration)
   const length = frame(plan.total)

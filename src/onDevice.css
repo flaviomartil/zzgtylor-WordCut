@@ -1,0 +1,152 @@
+.import-dialog {
+  width: min(552px, 95vw);
+}
+.import-dialog .modal-head {
+  margin-bottom: 16px;
+}
+.import-dialog .tabs button {
+  min-width: 0;
+  padding: 8px 3px;
+  gap: 6px;
+}
+.import-dialog .drop {
+  height: 122px;
+}
+.local-engine,
+.local-engine div,
+.local-engine label,
+.auto-rough,
+.demo-links,
+.progress span[role='status'] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.local-engine {
+  justify-content: space-between;
+  font-size: 0.91rem;
+  flex-wrap: wrap;
+}
+.local-engine label {
+  font-size: 0.825rem;
+  color: #5e6272;
+}
+.local-engine strong {
+  font-weight: 600;
+}
+.local-engine span {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #e8f7f1;
+  font-size: 0.74rem;
+  color: #18715b;
+  font-weight: 550;
+}
+.local-engine select {
+  font: inherit;
+  padding: 6px 7px;
+  background: white;
+  border: 1px solid #e0deec;
+  border-radius: 7px;
+  color: var(--ink);
+}
+.import-dialog .privacy {
+  margin-top: 10px;
+  color: #656878;
+  line-height: 1.55;
+}
+.auto-rough {
+  margin-top: 14px;
+  background: #f6f4ff;
+  color: #4938a8;
+  cursor: pointer;
+  padding: 11px 12px;
+  font-size: 0.87rem;
+  border-radius: 9px;
+  font-weight: 520;
+}
+.auto-rough svg {
+  margin-left: auto;
+}
+.auto-rough input {
+  accent-color: var(--purple);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  cursor: pointer;
+}
+.local-save {
+  color: #6b7080;
+  font-size: 0.79rem;
+  line-height: 1.45;
+  margin-top: 12px;
+}
+.import-actions {
+  margin-top: 20px;
+  flex-wrap: wrap;
+}
+.import-actions .btn {
+  padding-inline: 13px;
+  gap: 5px;
+}
+.demo-links {
+  margin-right: auto;
+  color: var(--violet);
+  gap: 11px;
+}
+.preview-banner {
+  background: #f1efff;
+  color: #503da6;
+  flex-wrap: wrap;
+}
+.preview-banner button {
+  text-underline-offset: 3px;
+}
+.ai-link small {
+  margin-left: auto;
+  font-size: 0.73rem;
+}
+@media (max-width: 540px) {
+  .import-actions .demo-links {
+    flex-basis: 100%;
+    justify-content: center;
+    margin-bottom: 6px;
+  }
+  .import-actions .demo-links .link {
+    margin: 0;
+  }
+  .import-actions .btn {
+    flex: auto;
+    padding-inline: 8px;
+    font-size: 0.84rem;
+  }
+  .import-dialog .tabs button {
+    font-size: 0.82rem;
+  }
+  .import-dialog .tabs svg {
+    display: none;
+  }
+  .preview-banner {
+    font-size: 0.78rem;
+    gap: 5px;
+    padding: 6px 9px;
+  }
+}
+@media (max-height: 690px) {
+  .import-dialog .dialog-inside {
+    padding-block: 15px;
+  }
+  .import-dialog .drop {
+    height: 99px;
+    margin-bottom: 12px;
+    gap: 5px;
+  }
+  .import-dialog .modal-head,
+  .import-dialog .tabs {
+    margin-bottom: 11px;
+  }
+  .import-actions {
+    margin-top: 12px;
+  }
+}

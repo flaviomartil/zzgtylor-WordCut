@@ -11,7 +11,7 @@ export interface Token extends Word {
   deleted: boolean
   /** Seconds left in a shortened gap. Original timestamps are never rewritten. */
   keep?: number
-  /** A long, untranscribed tail is source material of unknown content. */
+  /** A preview or unexpectedly long untranscribed tail must stay intact. */
   protected?: boolean
 }
 export type Range = { start: number; end: number }
@@ -233,6 +233,7 @@ export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[] }
 export type Edit =
   | RoughCut
   | { type: 'reset'; tokens: Token[] }
+  | { type: 'complete'; history: History }
   | { type: 'toggle'; indices: number[] }
   | { type: 'shorten'; indices: number[]; keep: number }
   | { type: 'rename'; from: string; to: string }
@@ -245,7 +246,7 @@ export function initial(tokens: Token[]): History {
 
 function patchFor(
   tokens: Token[],
-  action: Exclude<Edit, { type: 'reset' | 'undo' | 'redo' }>,
+  action: Exclude<Edit, { type: 'reset' | 'complete' | 'undo' | 'redo' }>,
 ): Patch | null {
   if (action.type === 'rename') {
     const from = action.from,
@@ -301,6 +302,7 @@ function patchFor(
 
 export function edit(h: History, action: Edit): History {
   if (action.type === 'reset') return initial(action.tokens)
+  if (action.type === 'complete') return action.history
   const backwards = action.type === 'undo'
   let { undo, redo } = h
   let patch: Patch

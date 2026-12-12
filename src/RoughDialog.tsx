@@ -46,6 +46,21 @@ type Props = {
   apply: (action: Edit, count: number) => void
 }
 const PAGE_SIZE = 12
+type ReviewFilter = 'all' | 'listen' | RoughItem['kind']
+
+function context(tokens: Token[], index: number, direction: -1 | 1) {
+  let body = ''
+  for (let n = 1; n <= 5; n++) {
+    const t = tokens[index + n * direction]
+    if (!t || t.deleted || t.protected || t.kind !== 'word' || t.speaker !== tokens[index].speaker) break
+    const [left, right] = direction < 0 ? [t.text, body] : [body, t.text]
+    body = left + (needsSpace(left, right) ? ' ' : '') + right
+    if (body.length > 25) break
+  }
+  if (body.length <= 25) return body
+  return direction < 0 ? '…' + body.slice(-25) : body.slice(0, 25) + '…'
+}
+
 function excerpt(row: RoughItem, tokens: Token[], keep: number) {
   const t = tokens[row.start]
   if (row.kind === 'gap')
@@ -67,7 +82,9 @@ export function RoughDialog({
 }: Props) {
   const { tokens } = history
   const [suggestions, setSuggestions] = useState(initialSuggestions)
-  const [omitted, setOmitted] = useState<Set<string>>(() => new Set())
+  const rows = useMemo(() => roughItems(tokens, suggestions, options), [tokens, suggestions, options])
+  const [omitted, setOmitted] = useState(() => new Set(rows.filter((r) => r.reviewFirst).map((r) => r.id)))
+  const [filter, setFilter] = useState<ReviewFilter>('all')
   const [review, setReview] = useState(false)
   const [page, setPage] = useState(0)
   const [error, setError] = useState('')
@@ -77,7 +94,6 @@ export function RoughDialog({
   const [started, setStarted] = useState(false)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
-  const rows = useMemo(() => roughItems(tokens, suggestions, options), [tokens, suggestions, options])
   const proposal = useMemo(() => {
     const selected = rows.filter((r) => !omitted.has(r.id))
     const action = roughAction(selected, options.keep)
@@ -99,7 +115,11 @@ export function RoughDialog({
     { key: 'gap', name: tr('长停顿', 'Long gaps'), icon: Clock3 },
   ] as const
   const percent = current.total ? Math.round(100 * (1 - plan.total / current.total)) : 0
-  const steps = Math.ceil(rows.length / PAGE_SIZE)
+  const listen = rows.filter((r) => r.reviewFirst)
+  const filtered =
+    filter === 'all' ? rows : filter === 'listen' ? listen : rows.filter((r) => r.kind === filter)
+  const allSelected = filtered.every((r) => !omitted.has(r.id))
+  const steps = Math.ceil(filtered.length / PAGE_SIZE)
   const hasKey = !!readKey().trim()
   function choose(items: RoughItem[], include: boolean) {
     p.pause()
@@ -154,6 +174,7 @@ export function RoughDialog({
       )
       setSuggestions(merged)
       setAnalyzed(true)
+      setFilter('all')
       setPage(0)
       setBefore(false)
     } catch (e) {
@@ -165,7 +186,7 @@ export function RoughDialog({
   }
   const summary = demo
     ? tr('本地分析 · 免密钥示例', 'Local scan · Demo presets')
-    : analyzed || suggestions.length
+    : analyzed || suggestions.some((s) => !s.local)
       ? tr('本地分析 + Gemini 建议', 'Local scan + Gemini suggestions')
       : tr('本地分析 · 未上传文稿', 'Local scan · No upload')
   return (
@@ -233,6 +254,33 @@ export function RoughDialog({
               'No matching edits. Adjust the gap threshold or filler selection.',
             )}
       </div>
+      {track.partial && (
+        <div className="rough-protected">
+          {tr(
+            `仅分析前 ${fmt(track.partial.seconds)}，剩余素材完整保留。`,
+            `Only the first ${fmt(track.partial.seconds)} was analyzed. The rest stays intact.`,
+          )}
+        </div>
+      )}
+      {listen.length > 0 && (
+        <div className="rough-caution">
+          <span>
+            {tr(
+              `${listen.length} 段超过 5 秒的空白默认保留，可能含人声或音乐。`,
+              `Kept ${listen.length} gaps over 5 s by default. These may include speech or music.`,
+            )}
+          </span>
+          <button
+            onClick={() => {
+              setFilter('listen')
+              setPage(0)
+              setReview(true)
+            }}
+          >
+            {tr('逐段检查', 'Check gaps')}
+          </button>
+        </div>
+      )}
       {!demo &&
         hasKey &&
         !analyzed &&
@@ -266,8 +314,33 @@ export function RoughDialog({
               {tr('已选 ', 'Selected ')}
               {count}/{rows.length}
             </b>
-            <button disabled={busy} onClick={() => choose(rows, count !== rows.length)}>
-              {count === rows.length ? tr('全不选', 'Deselect all') : tr('全选', 'Select all')}
+            <select
+              aria-label={tr('筛选修改', 'Filter edits')}
+              value={filter}
+              onChange={(e) => {
+                setFilter(e.target.value as ReviewFilter)
+                setPage(0)
+              }}
+            >
+              <option value="all">{tr('全部修改', 'All edits')}</option>
+              {groups.map(
+                (g) =>
+                  rows.some((r) => r.kind === g.key) && (
+                    <option key={g.key} value={g.key}>
+                      {g.name}
+                    </option>
+                  ),
+              )}
+              {listen.length > 0 && <option value="listen">{tr('超过 5 秒', 'Over 5 s')}</option>}
+            </select>
+            <button disabled={busy} onClick={() => choose(filtered, !allSelected)}>
+              {filter === 'all'
+                ? allSelected
+                  ? tr('全不选', 'Deselect all')
+                  : tr('全选', 'Select all')
+                : allSelected
+                  ? tr('取消此类', 'Clear group')
+                  : tr('选择此类', 'Select group')}
             </button>
             {steps > 1 && (
               <>
@@ -289,8 +362,8 @@ export function RoughDialog({
               </>
             )}
           </div>
-          <div className="rough-list" key={page}>
-            {rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((r) => {
+          <div className="rough-list" key={filter + page}>
+            {filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((r) => {
               const text = excerpt(r, tokens, options.keep)
               return (
                 <div key={r.id} className={omitted.has(r.id) ? 'skipped' : ''}>
@@ -302,7 +375,11 @@ export function RoughDialog({
                       onChange={(e) => choose([r], e.target.checked)}
                     />
                     <span>
-                      <strong>{text}</strong>
+                      <strong>
+                        <span aria-hidden="true">{context(tokens, r.start, -1)}</span>
+                        <span className="rough-mark">{text}</span>
+                        <span aria-hidden="true">{context(tokens, r.end, 1)}</span>
+                      </strong>
                       <small>
                         {groups.find((g) => g.key === r.kind)?.name} · {r.reason}
                       </small>

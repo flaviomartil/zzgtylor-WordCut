@@ -1,0 +1,81 @@
+import { useEffect, useState } from 'react'
+import { LoaderCircle } from 'lucide-react'
+import { ErrorNote, message } from './Dialogs'
+import { Modal } from './Modal'
+import { tr } from './i18n'
+import type { Track } from './project'
+import { completeHistory } from './partial'
+import type { History } from './edl'
+
+// Opening from the preview bar starts one local job. A close, retry, or editor
+// replacement must never commit a result belonging to a superseded attempt.
+export function ContinueDialog({
+  track,
+  history,
+  close,
+  finish,
+}: {
+  track: Track
+  history: History
+  close: () => void
+  finish: (next: History) => void
+}) {
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    const ac = new AbortController()
+    const { signal } = ac
+    async function continueLocal() {
+      const partial = track.partial
+      if (!partial) return
+      setError('')
+      setStatus(tr('准备继续转写…', 'Preparing to resume…'))
+      try {
+        const { transcribeLocal } = await import('./localAsr')
+        signal.throwIfAborted()
+        const words = await transcribeLocal(track.buffer, {
+          signal,
+          startSeconds: partial.seconds,
+          language: partial.language,
+          onProgress: (text) => {
+            if (!signal.aborted) setStatus(text)
+          },
+        })
+        signal.throwIfAborted()
+        finish(completeHistory(history, words, track.duration, partial.seconds))
+      } catch (e) {
+        if (!signal.aborted) setError(message(e))
+      }
+    }
+    void continueLocal()
+    return () => ac.abort()
+  }, [attempt, history, track])
+  return (
+    <Modal title={tr('继续本地转写', 'Continue local transcription')} close={close}>
+      <p className="privacy">
+        {tr(
+          '从试剪结束处继续。已有剪辑和撤销记录都会保留，取消后可再试。',
+          'Resuming where the preview stopped. Your edits and undo history stay intact, even if you cancel.',
+        )}
+      </p>
+      <ErrorNote error={error} />
+      <div className="actions progress">
+        {!error && (
+          <span role="status">
+            <LoaderCircle className="spin" size={18} />
+            {status}
+          </span>
+        )}
+        <button className="btn" onClick={close}>
+          {tr('取消', 'Cancel')}
+        </button>
+        {error && (
+          <button className="btn primary" onClick={() => retry((n) => n + 1)}>
+            {tr('重试', 'Retry')}
+          </button>
+        )}
+      </div>
+    </Modal>
+  )
+}

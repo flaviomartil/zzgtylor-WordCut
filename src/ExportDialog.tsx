@@ -6,6 +6,7 @@ import {
   FileText,
   Captions,
   Clapperboard,
+  Video,
   Film,
   ListMusic,
   Download,
@@ -17,11 +18,13 @@ import { ErrorNote, message, safeName, saveAs } from './Dialogs'
 import { projectData, type Track } from './project'
 import { transcript, fmt, type Plan, type Token } from './edl'
 import { timelineXml, captions, timelineRates } from './exports'
+import { videoSettings, DOWNLOAD_LIMIT_MB, AUDIO_BITRATE, type Resolution } from './videoSettings'
+import './videoExport.css'
 
 type FilePicker = (options: {
   suggestedName: string
   types: { description: string; accept: Record<string, string[]> }[]
-}) => Promise<{ createWritable: () => Promise<WritableStream<Uint8Array>> }>
+}) => Promise<FileSystemFileHandle>
 const rates = timelineRates
 function nearest(fps = 30) {
   return rates.reduce((a, b) => (Math.abs(b - fps) < Math.abs(a - fps) ? b : a))
@@ -43,21 +46,33 @@ export function ExportDialog({
   sample: boolean
   openNotes: () => void
 }) {
-  const [kind, setKind] = useState(plan.total ? (track.video ? 'fcpxml' : 'wav') : 'json')
+  const [kind, setKind] = useState(plan.total ? (track.video ? 'mp4' : 'wav') : 'json')
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [fps, setFps] = useState(nearest(track.video?.fps))
+  const [resolution, setResolution] = useState<Resolution>(1080)
   const [path, setPath] = useState('')
   const ref = useRef<AbortController | null>(null)
   const busy = progress !== null
   const xml = kind === 'fcpxml' || kind === 'xml'
   const audio = kind === 'wav' || kind === 'mp3'
   const text = useMemo(() => transcript(tokens), [tokens])
-  const mb =
-    kind === 'wav'
+  const movie = kind === 'mp4' && track.video
+  const settings = movie && videoSettings(movie, resolution)
+  const resolutions = ([1080, 720, 'source'] as const)
+    .flatMap((value) => {
+      if (!movie) return []
+      const { width, height } = videoSettings(movie, value)
+      return [{ value, width, height }]
+    })
+    .filter((r, i, list) => list.findIndex((v) => v.width === r.width && v.height === r.height) === i)
+  const mb = settings
+    ? ((settings.bitrate + AUDIO_BITRATE) * plan.total) / 8e6
+    : kind === 'wav'
       ? (plan.total * track.buffer.sampleRate * track.buffer.numberOfChannels * 2) / 1e6
       : plan.total * 0.016
   const groups = [
+    ...(track.video ? [['mp4', Video, 'MP4', tr('剪辑后的视频', 'Edited video')] as const] : []),
     ['wav', AudioLines, 'WAV', '16-bit PCM'],
     ['mp3', Music, 'MP3', '128 kbps'],
     ['srt', Captions, 'SRT', tr('剪辑版字幕', 'SubRip')],
@@ -83,15 +98,16 @@ export function ExportDialog({
       return
     }
     const ac = (ref.current = new AbortController())
-    const filename = safeName(track.title) + (kind === 'json' ? '.wordcut.json' : '.' + kind)
+    const filename =
+      safeName(track.title) + (kind === 'json' ? '.wordcut.json' : movie ? '-edited.mp4' : '.' + kind)
     setError('')
     setProgress(0)
     try {
       let blob: Blob
-      if (audio) {
+      if (audio || movie) {
         const picker = (window as Window & { showSaveFilePicker?: FilePicker }).showSaveFilePicker
         const streamLarge = mb > 96 && window.self === window.top && picker
-        if (mb > 400 && !streamLarge)
+        if (mb > DOWNLOAD_LIMIT_MB && !streamLarge)
           throw new Error(
             tr(
               '文件过大，请在支持直接写入磁盘的新版 Chrome 独立标签页中导出。',
@@ -104,18 +120,42 @@ export function ExportDialog({
               types: [
                 {
                   description: kind.toUpperCase(),
-                  accept: { [kind === 'wav' ? 'audio/wav' : 'audio/mpeg']: ['.' + kind] },
+                  accept: {
+                    [movie ? 'video/mp4' : kind === 'wav' ? 'audio/wav' : 'audio/mpeg']: ['.' + kind],
+                  },
                 },
               ],
             })
           : null
-        const encode =
-          kind === 'wav' ? (await import('./wav')).encodeWav : (await import('./mp3')).encodeMp3
+        if (movie) {
+          if (handle && handle.name.toLowerCase() === track.name.toLowerCase())
+            throw new Error(
+              tr('请用新文件名保存，避免覆盖原片。', 'Use a new filename to protect your original video.'),
+            )
+          const { encodeMp4 } = await import('./videoExport')
+          ac.signal.throwIfAborted()
+          blob = await encodeMp4(
+            track,
+            plan,
+            setProgress,
+            ac.signal,
+            await handle?.createWritable(),
+            resolution,
+          )
+        } else {
+          const encode =
+            kind === 'wav' ? (await import('./wav')).encodeWav : (await import('./mp3')).encodeMp3
+          ac.signal.throwIfAborted()
+          blob = await encode(
+            track.buffer,
+            plan.clips,
+            setProgress,
+            ac.signal,
+            await handle?.createWritable(),
+          )
+        }
         ac.signal.throwIfAborted()
-        const fileStream = await handle?.createWritable()
-        blob = await encode(track.buffer, plan.clips, setProgress, ac.signal, fileStream)
-        ac.signal.throwIfAborted()
-        if (fileStream) {
+        if (handle) {
           done(false)
           return
         }
@@ -151,12 +191,20 @@ export function ExportDialog({
         <span>{track.title}</span>
         <time>{fmt(plan.total, true)}</time>
       </div>
+      {track.partial && (
+        <p className="warning export-partial">
+          {tr(
+            `仅前 ${track.partial.seconds} 秒已转写。导出的媒体将保留未转写的尾段，字幕只含已转写部分。`,
+            `Only the first ${track.partial.seconds} seconds are transcribed. Media exports include the untranscribed section. Captions cover only transcribed speech.`,
+          )}
+        </p>
+      )}
       <div className="export-grid">
         {groups.map(([type, Icon, label, desc]) => (
           <button
             key={type}
             aria-pressed={kind === type}
-            className="export-tile"
+            className={type === 'mp4' ? 'export-tile export-video' : 'export-tile'}
             disabled={disabled(type)}
             onClick={() => {
               setKind(type)
@@ -172,7 +220,39 @@ export function ExportDialog({
           </button>
         ))}
       </div>
-      {xml ? (
+      {settings ? (
+        <div className="xml-settings movie-settings">
+          <div>
+            <label htmlFor="resolution">{tr('画面尺寸', 'Resolution')}</label>
+            <select
+              id="resolution"
+              value={resolution}
+              disabled={busy || resolutions.length < 2}
+              onChange={(e) =>
+                setResolution(
+                  e.target.value === 'source' ? 'source' : (Number(e.target.value) as Resolution),
+                )
+              }
+            >
+              {resolutions.map(({ value, width, height }) => (
+                <option key={value} value={value}>
+                  {width} × {height}
+                  {value === 'source' ? tr('（原片）', ' (source)') : ''}
+                </option>
+              ))}
+            </select>
+            <span>{Math.round(settings.fps * 100) / 100} fps</span>
+          </div>
+          <p className="privacy">
+            {tr(
+              '本地编码 H.264 + AAC，保留剪口淡化。字幕需单独导出。预计 ',
+              'H.264 + AAC encoded locally with audio crossfades. Export subtitles separately. Approx. ',
+            ) +
+              mb.toFixed(1) +
+              ' MB'}
+          </p>
+        </div>
+      ) : xml ? (
         <div className="xml-settings">
           <div>
             <label htmlFor="fps">{tr('时间轴帧率', 'Timeline frame rate')}</label>

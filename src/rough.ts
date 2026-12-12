@@ -2,70 +2,151 @@ import type { Suggestion } from './ai'
 import { defaultFillers, fillerKey, fillerWords, type Edit, type Token } from './edl'
 import { tr } from './i18n'
 
-export type RoughItem = Suggestion & { id: string; kind: 'repeat' | 'filler' | 'gap' }
+export type RoughItem = Suggestion & {
+  id: string
+  kind: 'repeat' | 'filler' | 'gap'
+  reviewFirst?: boolean
+}
 type Options = { threshold: number; keep: number; fillers: readonly string[] }
 const epsilon = 1e-7
 
-// Local matching is deliberately narrow. A matching prefix alone could be a list
-// or a rhetorical device. Only cut a full adjacent duplicate or an explicit reset.
-const resetCue = /(?:\blet me (?:start over|try that again)|我重(?:新)?说一遍|我重新来一遍)$/u
+// Some recognizers return a Chinese clause in one timestamp, others split the
+// same words into individual characters. Compare normalized text, but allow
+// edits at real source-token boundaries only. A pause is never a matching word.
+const resetEn =
+  /(?:^| )(?:let me (?:start (?:over|again)|try (?:that|this) again|restart|rephrase that)|let's start (?:over|again)|scratch that|sorry i (?:mean|meant))$/u
+const resetZh = /(?:我重(?:新)?说(?:一遍|一次)|重(?:新)?来一遍|重录(?:一遍|一次)|我说错了)$/u
+const emphasis = /[!?！？]/u
+const sentenceEnd = /[。.…]["'”’）)]?$/u
+const han = /\p{Script=Han}/u
+const speech = /[\p{L}\p{N}]/u
+
+function units(text: string) {
+  return (
+    text
+      .normalize('NFKC')
+      .toLowerCase()
+      .replaceAll('’', "'")
+      .replace(/(\p{Script=Han})/gu, ' $1 ')
+      .match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:['-][\p{L}\p{N}]+)*/gu) ?? []
+  )
+}
 
 function repeatedPhrases(tokens: readonly Token[]): Suggestion[] {
-  const keys = tokens.map((t) =>
-    t.kind === 'word' && !t.deleted && !t.protected && t.text.length <= 128
-      ? t.text.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, '')
-      : '',
-  )
   const found: Suggestion[] = []
-  // Bound the search by phrase length, not by recording length. Never join two
-  // separate speakers, search across prior cuts or silently consume a long pause.
-  for (let start = 0; start < keys.length; start++) {
-    if (!keys[start]) continue
-    const speaker = tokens[start].speaker
-    for (let end = start; end < Math.min(start + 24, keys.length); end++) {
-      if (!keys[end] || tokens[end].speaker !== speaker) break
-      if (end - start < 2) continue
-      let next = end + 1
-      const gap = tokens[next]
-      if (gap?.kind === 'pause') {
-        if (gap.deleted || gap.protected || gap.keep !== undefined || gap.end - gap.start > 2) break
-        next++
+  const keys: string[] = []
+  const owners: number[] = []
+
+  // Each run belongs to one speaker. A short unedited pause may separate
+  // consecutive takes or introduce a restart cue. All other breaks end the run.
+  function scan() {
+    for (let i = 0; i + 5 < keys.length; i++) {
+      if (owners[i] === owners[i - 1]) continue
+      const start = owners[i]
+      // Look only a short distance forward, even in an hours-long recording.
+      for (let next = i + 3; next <= Math.min(i + 36, keys.length - 3); next++) {
+        if (keys[i] !== keys[next] || owners[next] === owners[next - 1]) continue
+        const end = owners[next - 1]
+        if (tokens[end].end - tokens[start].start > 18) break
+        let n = 0
+        while (i + n < next && keys[i + n] === keys[next + n]) {
+          if (n && (owners[i + n] > owners[i + n - 1] + 1 || owners[next + n] > owners[next + n - 1] + 1))
+            break
+          n++
+        }
+        if (n < 3) continue
+        const prefix = keys.slice(i, i + n)
+        if (new Set(prefix).size < 2) continue
+        const identical = i + n === next
+        if (prefix.every((k) => han.test(k)) && n < (identical ? 5 : 4)) continue
+        if (identical) {
+          // Do not discard a statement just because the next sentence starts
+          // with it. Both copies must end on a complete word and clause.
+          const otherEnd = owners[next + n - 1]
+          if (otherEnd === owners[next + n]) continue
+          if (
+            owners[next + n] === otherEnd + 1 &&
+            !sentenceEnd.test(tokens[otherEnd].text) &&
+            !/[…—-]$/u.test(tokens[end].text)
+          )
+            continue
+          if (tokens.slice(owners[next], otherEnd + 1).some((t) => emphasis.test(t.text))) continue
+        } else {
+          const tail = keys.slice(i + n, next)
+          if (tail.length > 18 || (!resetEn.test(tail.join(' ')) && !resetZh.test(tail.join('')))) continue
+        }
+        const take = tokens.slice(start, end + 1)
+        if (take.some((t) => emphasis.test(t.text))) continue
+        // Never absorb a separate intervening sentence as part of a repair.
+        if (take.slice(0, -1).filter((t) => sentenceEnd.test(t.text)).length > (identical ? 0 : 1)) continue
+        found.push({
+          start,
+          end,
+          reason: identical
+            ? tr(
+                '同一说话人连续说了两遍，保留后一遍。',
+                'Same speaker repeats this phrase. Keep the second take.',
+              )
+            : tr(
+                '说话人提示重录，随后用相同的开头重说。',
+                'A restart cue is followed by the same opening words.',
+              ),
+        })
+        i = next - 1
+        break
       }
-      if (keys[next] !== keys[start]) continue
-      let length = 0
-      while (
-        start + length <= end &&
-        keys[next + length] === keys[start + length] &&
-        tokens[next + length].speaker === speaker
-      )
-        length++
-      if (length < 3 || new Set(keys.slice(start, start + length)).size < 2) continue
-      const identical = start + length > end
-      if (identical) {
-        // Exclamations and rhetorical questions are often intentional repetitions.
-        if (/[!?！？]["”’）)]?$/u.test(tokens[end].text)) continue
-      } else {
-        const tail = keys.slice(start + length, end + 1).join(' ')
-        if (!resetCue.test(tail) && !resetCue.test(tail.replaceAll(' ', ''))) continue
-      }
-      found.push({
-        start,
-        end,
-        reason: identical
-          ? tr(
-              '同一说话人连续说了两遍，保留后一遍。',
-              'Same speaker repeats this phrase. Keep the second take.',
-            )
-          : tr(
-              '说话人提示重录，随后用相同的开头重说。',
-              'A restart cue is followed by the same opening words.',
-            ),
-      })
-      start = end
-      break
     }
+    keys.length = owners.length = 0
   }
+  tokens.forEach((t, i) => {
+    if (t.speaker !== tokens[i - 1]?.speaker) scan()
+    if (t.deleted || t.protected || t.keep !== undefined || t.text.length > 128) return scan()
+    if (t.kind === 'pause') {
+      if (t.end - t.start > 2) scan()
+      return
+    }
+    const parts = units(t.text)
+    if (!parts.length || parts.length > 36) return scan()
+    for (const part of parts) {
+      keys.push(part)
+      owners.push(i)
+    }
+  })
+  scan()
   return found
+}
+
+/** Use the same safety checks for underlines and the rough cut. */
+export function localRetakes(tokens: readonly Token[]): Suggestion[] {
+  return roughItems(tokens, [], { threshold: Infinity, fillers: [] })
+    .filter((r) => r.kind === 'repeat')
+    .map(({ start, end, reason }) => ({ start, end, reason, local: true }))
+}
+
+export function selectedFiller(tokens: readonly Token[], i: number, enabled: Set<string>) {
+  const t = tokens[i]
+  const key = fillerKey(t)
+  if (
+    !enabled.has(key) ||
+    t.end - t.start > 2.5 ||
+    t.text.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, '') !== key
+  )
+    return false
+  // A character-level transcript may split 金额 or 额度 into separate tokens.
+  if (key === '额') {
+    const prev = tokens[i - 1],
+      next = tokens[i + 1]
+    if (prev?.speaker === t.speaker && /\p{Script=Han}$/u.test(prev.text) && t.start - prev.end < 0.2)
+      return false
+    if (
+      next?.speaker === t.speaker &&
+      /额$/u.test(t.text) &&
+      /^\p{Script=Han}/u.test(next.text) &&
+      next.start - t.end < 0.2
+    )
+      return false
+  }
+  return true
 }
 
 export function roughItems(
@@ -75,15 +156,25 @@ export function roughItems(
 ): RoughItem[] {
   const items: RoughItem[] = []
   const claimed = new Uint8Array(tokens.length)
-  let remaining = tokens.reduce((n, t) => n + Number(t.kind === 'word' && !t.deleted && !t.protected), 0)
-  function add(kind: RoughItem['kind'], start: number, end: number, reason: string) {
-    items.push({ id: `${kind}-${start}-${end}`, kind, start, end, reason })
+  let remaining = tokens.reduce(
+    (n, t) => n + Number(t.kind === 'word' && !t.deleted && !t.protected && speech.test(t.text)),
+    0,
+  )
+  function add(kind: RoughItem['kind'], start: number, end: number, reason: string, reviewFirst = false) {
+    items.push({
+      id: `${kind}-${start}-${end}`,
+      kind,
+      start,
+      end,
+      reason,
+      ...(reviewFirst ? { reviewFirst } : {}),
+    })
     claimed.fill(1, start, end + 1)
   }
 
   // A broad discarded take accounts for any filler or shorter cue inside it.
   // Review, selection counts, preview and apply all use these disjoint ranges.
-  const candidates = [...suggestions, ...repeatedPhrases(tokens)]
+  const candidates = [...suggestions.filter((s) => !s.local), ...repeatedPhrases(tokens)]
   candidates.sort((a, b) => a.start - b.start || b.end - a.end)
   for (const { start, end, reason } of candidates) {
     if (
@@ -109,7 +200,7 @@ export function roughItems(
       )
     )
       continue
-    const words = range.filter((t) => t.kind === 'word')
+    const words = range.filter((t) => t.kind === 'word' && speech.test(t.text))
     if (words.length >= remaining || words.every((t) => fillerWords.includes(fillerKey(t)))) continue
     add('repeat', start, end, reason)
     remaining -= words.length
@@ -120,9 +211,19 @@ export function roughItems(
     if (claimed[i] || t.protected || t.deleted) return
     if (t.kind === 'pause') {
       const duration = t.keep ?? t.end - t.start
-      if (keep > 0 && duration > Math.max(threshold, keep) + epsilon)
-        add('gap', i, i, tr(`保留 ${keep} 秒环境声。`, `Keep ${keep} s of room tone.`))
-    } else if (remaining > 1 && enabled.has(fillerKey(t))) {
+      if (keep > 0 && duration > Math.max(threshold, keep) + epsilon) {
+        const reviewFirst = duration > 5
+        add(
+          'gap',
+          i,
+          i,
+          reviewFirst
+            ? tr('可能含未识别的人声或音乐，请先试听。', 'May contain speech or music. Listen first.')
+            : tr(`保留 ${keep} 秒环境声。`, `Keep ${keep} s of room tone.`),
+          reviewFirst,
+        )
+      }
+    } else if (remaining > 1 && selectedFiller(tokens, i, enabled)) {
       add('filler', i, i, tr('匹配已勾选的语气词。', 'Matches a selected filler word.'))
       remaining--
     }

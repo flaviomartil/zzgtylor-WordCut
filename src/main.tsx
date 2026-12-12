@@ -18,7 +18,9 @@ import { Timeline } from './Timeline'
 import { Tools } from './Tools'
 import { RoughDialog, type RoughOptions } from './RoughDialog'
 
-import { initial, edit, buildPlan, lastBefore, transcript, fmt } from './edl'
+import { ContinueDialog } from './ContinueDialog'
+import { localRetakes } from './rough'
+import { defaultFillers, initial, edit, buildPlan, lastBefore, transcript, fmt } from './edl'
 import {
   KeyDialog,
   Help,
@@ -33,6 +35,7 @@ import { usePlayer } from './player'
 import './style.css'
 import './v2.css'
 import './rough.css'
+import './onDevice.css'
 import { tr, language, setLanguage, type Language } from './i18n'
 import { ExportDialog } from './ExportDialog'
 import { Modal } from './Modal'
@@ -67,7 +70,9 @@ function Editor({
   const [locale, setLocale] = useState(language)
   const [speaker, setSpeaker] = useState('')
   const [suggestions, setSuggestions] = useState<Suggestion[]>([])
-  const [roughOptions, setRoughOptions] = useState<RoughOptions>()
+  const [roughOptions, setRoughOptions] = useState<RoughOptions | undefined>(() =>
+    project.previewRough ? { threshold: 0.8, keep: 0.3, fillers: [...defaultFillers] } : undefined,
+  )
   function startRough(options: RoughOptions) {
     setHighlights(null)
     setToast('')
@@ -83,7 +88,9 @@ function Editor({
   const [mobileTools, setMobileTools] = useState(false)
   const [toast, setToast] = useState(notice)
   const tail = tokens.at(-1)?.protected ? tokens.at(-1) : undefined
-  const [modal, setModal] = useState<DialogName | null>(tail ? 'tail' : null)
+  const [modal, setModal] = useState<DialogName | null>(
+    tail && !track.partial ? 'tail' : project.previewRough ? 'rough' : null,
+  )
   const [drop, setDrop] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [dirty, setDirty] = useState(!!project.unsaved)
@@ -176,6 +183,10 @@ function Editor({
       presentSuggestions(preset.suggestions, true)
       return
     }
+    if (dialog === 'retakes' && !readKey()) {
+      presentSuggestions(localRetakes(tokens))
+      return
+    }
     setModal(dialog)
   }
   function close() {
@@ -214,7 +225,9 @@ function Editor({
   function change(indices: number[], batch = false) {
     indices = indices.filter((i) => !tokens[i].protected)
     if (!indices.length) {
-      if (tail) open('tail')
+      if (track.partial)
+        notify(tr('尾段已锁定，请先继续转写。', 'Continue transcription to edit the protected tail.'))
+      else if (tail) open('tail')
       return
     }
     const ids = new Set(indices)
@@ -418,7 +431,7 @@ function Editor({
           <i className="sep" />
           <button className="btn" aria-label={tr('导入', 'Import')} onClick={() => open('import')}>
             <Upload size={17} />
-            <span>{tr('导入', 'Import')}</span>
+            <span>{track.demo ? tr('导入 · 免密钥', 'Import · No key') : tr('导入', 'Import')}</span>
           </button>
           <button className="btn primary" onClick={() => open('export')}>
             <Download size={17} />
@@ -433,23 +446,36 @@ function Editor({
           <button onClick={() => open('export')}>{tr('导出备份', 'Export backup')}</button>
         </div>
       )}
-      {tail && (
-        <div className="warning-bar">
+      {track.partial ? (
+        <div className="warning-bar preview-banner">
           <LockKeyhole size={16} />
-          {tr(
-            '末尾 ' + fmt(tail.end - tail.start) + ' 未转写，已锁定保护',
-            'Last ' + fmt(tail.end - tail.start) + ' is untranscribed and protected',
-          )}
-          <button
-            onClick={() => {
-              setSel(null)
-              p.seek(tail.start)
-              setJump({ idx: tokens.length - 1 })
-            }}
-          >
-            {tr('定位试听', 'Go to tail')}
-          </button>
+          <span>
+            {tr(
+              '试剪前 ' + track.partial.seconds + ' 秒 · 其余内容已锁定保留',
+              'First ' + track.partial.seconds + ' s preview · Remaining media protected',
+            )}
+          </span>
+          <button onClick={() => open('continue')}>{tr('继续转写', 'Continue transcription')}</button>
         </div>
+      ) : (
+        tail && (
+          <div className="warning-bar">
+            <LockKeyhole size={16} />
+            {tr(
+              '末尾 ' + fmt(tail.end - tail.start) + ' 未转写，已锁定保护',
+              'Last ' + fmt(tail.end - tail.start) + ' is untranscribed and protected',
+            )}
+            <button
+              onClick={() => {
+                setSel(null)
+                p.seek(tail.start)
+                setJump({ idx: tokens.length - 1 })
+              }}
+            >
+              {tr('定位试听', 'Go to tail')}
+            </button>
+          </div>
+        )
       )}
       <div className="workspace">
         <Transcript
@@ -473,6 +499,7 @@ function Editor({
         />
         <Tools
           rough={startRough}
+          localRetakes={!hasKey && !preset}
           shorten={shorten}
           ai={open}
           sample={!!preset}
@@ -514,6 +541,27 @@ function Editor({
           <Upload size={42} />
           {tr('松开鼠标，导入音频、视频或项目文件', 'Drop media or a project file here')}
         </div>
+      )}
+      {modal === 'continue' && track.partial && (
+        <ContinueDialog
+          history={history}
+          track={track}
+          close={close}
+          finish={(next) => {
+            setTrack({ ...track, partial: undefined })
+            dispatch({ type: 'complete', history: next })
+            setDirty(true)
+            setSel(null)
+            setJump(null)
+            setHighlights(null)
+            setSuggestions([])
+            if (next.tokens.at(-1)?.protected) setModal('tail')
+            else {
+              close()
+              notify(tr('全文转写完成，已保留试剪记录', 'Full transcript ready. Your edits are preserved.'))
+            }
+          }}
+        />
       )}
       {modal === 'tail' && tail && (
         <Modal title={tr('转写可能提前结束', 'Transcription may be incomplete')} close={close}>
