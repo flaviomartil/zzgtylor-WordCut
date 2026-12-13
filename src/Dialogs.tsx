@@ -39,6 +39,7 @@ export type DialogName =
   | 'import'
   | 'export'
   | 'key'
+  | 'correct'
   | 'rename'
   | 'help'
   | 'speaker'
@@ -158,12 +159,14 @@ export function Rename({
   name,
   close,
   save,
+  correction = false,
   speaker = false,
   others = [],
 }: {
   name: string
   close: () => void
   save: (v: string) => void
+  correction?: boolean
   speaker?: boolean
   others?: string[]
 }) {
@@ -171,7 +174,13 @@ export function Rename({
   const clash = speaker && name !== value.trim() && others.includes(value.trim())
   return (
     <Modal
-      title={speaker ? tr('修改说话人', 'Rename speaker') : tr('重命名项目', 'Rename project')}
+      title={
+        correction
+          ? tr('校正文字', 'Correct word')
+          : speaker
+            ? tr('修改说话人', 'Rename speaker')
+            : tr('重命名项目', 'Rename project')
+      }
       close={close}
     >
       <form
@@ -183,12 +192,26 @@ export function Rename({
         <input
           className="name-field"
           autoFocus
-          aria-label={speaker ? tr('说话人名称', 'Speaker name') : tr('项目名称', 'Project name')}
+          aria-label={
+            correction
+              ? tr('校正后的文字', 'Corrected text')
+              : speaker
+                ? tr('说话人名称', 'Speaker name')
+                : tr('项目名称', 'Project name')
+          }
           onFocus={(e) => e.target.select()}
           maxLength={speaker ? 48 : 120}
           value={value}
           onChange={(e) => setValue(e.target.value)}
         />
+        {correction && (
+          <p className="privacy">
+            {tr(
+              '只更新文稿和字幕，保留原声、画面和时间戳。',
+              'Changes the transcript and captions. Audio, video and timing stay the same.',
+            )}
+          </p>
+        )}
         {speaker && (
           <p className="privacy">
             {tr(
@@ -243,7 +266,7 @@ export function Help({ close }: { close: () => void }) {
         <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
           {tr('开源许可', 'Licenses')}
         </a>
-        <span>WordCut · v0.4.1</span>
+        <span>WordCut · v0.4.2</span>
       </div>
     </Modal>
   )
@@ -286,7 +309,7 @@ export function ImportDialog({
   const [data, setData] = useState<File | undefined>(files.find(isJson))
   const [mode, setMode] = useState<'device' | 'gemini' | 'json'>(data ? 'json' : 'device')
   const [spoken, setSpoken] = useState<'auto' | 'zh' | 'en'>('auto')
-  const [model, setModel] = useState<LocalModel>('tiny')
+  const [model, setModel] = useState<LocalModel>('base')
   const [cached, setCached] = useState<LocalModel>()
   const { check, loading: checking, failed } = useVideoCheck(media)
   const estimate = check
@@ -559,7 +582,10 @@ export function ImportDialog({
                       `Whisper downloads about ${modelMB(model)} MB on first use and caches when possible. `,
                     )}
                 {model === 'base' &&
-                  tr('Base 较慢，可用于复核错词。', 'Base runs slower and may improve accuracy. ')}
+                  tr(
+                    'Base 优先保证准确度，速度较慢。请复核人名和专业词。',
+                    'Base favors accuracy over speed. Check names and technical terms. ',
+                  )}
                 {tr('逐词时间为估计值。', 'Word timings are approximate.')}
               </span>
             </p>

@@ -4,6 +4,7 @@ import {
   fillerKey,
   fillerWords,
   gapStatus,
+  MIN_PAUSE,
   needsGapReview,
   type Edit,
   type Token,
@@ -131,19 +132,60 @@ export function localRetakes(tokens: readonly Token[]): Suggestion[] {
     .map(({ start, end, reason }) => ({ start, end, reason, local: true }))
 }
 
+// Gaps and previously cut words do not count as the rest of a speaker's turn.
+function nearbyWord(tokens: readonly Token[], index: number, step: -1 | 1) {
+  for (let i = index + step; i >= 0 && i < tokens.length; i += step) {
+    const t = tokens[i]
+    if (!t.deleted && t.kind === 'word' && speech.test(t.text)) return t
+  }
+}
+
+/** Quick edits and Rough Cut share the same reply and negation safeguards. */
 export function selectedFiller(tokens: readonly Token[], i: number, enabled: Set<string>) {
   const t = tokens[i]
   const key = fillerKey(t)
   if (
     !enabled.has(key) ||
+    t.deleted ||
+    t.protected ||
+    t.kind !== 'word' ||
     t.end - t.start > 2.5 ||
     t.text.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, '') !== key
   )
     return false
+  const prev = nearbyWord(tokens, i, -1)
+  const next = nearbyWord(tokens, i, 1)
+  // Keep one-word replies, emphatic answers and questions, including ASR
+  // output where sentence punctuation occupies a separate timestamp.
+  if (
+    (prev?.speaker !== t.speaker && next?.speaker !== t.speaker) ||
+    /[。.!?！？]/u.test(t.text) ||
+    /^[。.!?！？]/u.test(tokens[i + 1]?.text ?? '')
+  )
+    return false
+  if (key === '嗯' || key === '唔') {
+    // A bare 唔 can negate the following verb in Cantonese. Even with that
+    // optional chip selected, only consider explicitly separated hesitations.
+    if (key === '唔' && !/[,，、…]$/u.test(t.text)) return false
+    if (
+      next?.speaker !== t.speaker ||
+      next.start - t.end > MIN_PAUSE ||
+      (prev && (prev.speaker !== t.speaker || /[?？]|[吗嗎]$/u.test(prev.text))) ||
+      /^[?？]/u.test(tokens[i - 1]?.text ?? '') ||
+      (prev && fillerKey(prev) === key) ||
+      fillerKey(next) === key
+    )
+      return false
+  }
+  // Recognizers can split both "uh-huh" (yes) and "uh-uh" (no).
+  if (
+    key === 'uh' &&
+    ((prev?.speaker === t.speaker && fillerKey(prev) === 'uh') ||
+      (next?.speaker === t.speaker && ['huh', 'uh'].includes(fillerKey(next))))
+  )
+    return false
   // A character-level transcript may split 金额 or 额度 into separate tokens.
   if (key === '额') {
-    const prev = tokens[i - 1],
-      next = tokens[i + 1]
     if (prev?.speaker === t.speaker && /\p{Script=Han}$/u.test(prev.text) && t.start - prev.end < 0.2)
       return false
     if (

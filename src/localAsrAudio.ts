@@ -4,6 +4,7 @@ import { converter, PAD } from './resample'
 
 export type AsrWindow = { start: number; end: number; from: number; to: number }
 export type Chunk = { text: string; timestamp: [number, number | null] }
+const CONTEXT = 2
 
 // Each model call is at most 30 s. Overlap is context for matching a common
 // boundary word. A preview never reads the rest of the source for context.
@@ -11,9 +12,9 @@ export function* windows(start: number, end: number): Generator<AsrWindow> {
   for (let from = start; from < end;) {
     // The preview may stop mid-word. Give a resumed call the same left
     // context as a normal window. mergeWindow discards pre-boundary words.
-    const left = Math.max(0, from - 2)
+    const left = Math.max(0, from - CONTEXT)
     const to = end - left <= 30 ? end : from + 20
-    yield { start: left, end: Math.min(end, to + 2), from, to }
+    yield { start: left, end: Math.min(end, to + CONTEXT), from, to }
     from = to
   }
 }
@@ -77,9 +78,8 @@ export function alignedWords(chunks: Chunk[], window: AsrWindow, speaker: string
 const mid = (w: Word) => (w.start + w.end) / 2
 const key = (w: Word) => w.text.toLowerCase().replace(/[\p{P}\s]/gu, '')
 
-/** Replace only the overlap of the previous window, never scan the whole transcript.
- * A matching word near the boundary avoids doubling or dropping a word whose
- * timestamp shifted between calls. Otherwise use the nominal half-open split. */
+/** Align only the overlap. A hard split can lose a word twice when the first
+ * pass places it after the boundary and the next pass places it before. */
 export function mergeWindow(out: Word[], words: Word[], at: number) {
   let stop = out.length,
     start = 0
@@ -87,21 +87,46 @@ export function mergeWindow(out: Word[], words: Word[], at: number) {
   while (start < words.length && mid(words[start]) < at) start++
   let best = Infinity
   for (let i = out.length - 1; i >= 0 && mid(out[i]) >= at - 1.5; i--) {
-    const text = key(out[i])
+    const text = key(out[i]),
+      left = mid(out[i])
     if (!text) continue
     for (let j = 0; j < words.length && mid(words[j]) <= at + 1.5; j++) {
-      const delta = Math.abs(mid(out[i]) - mid(words[j]))
-      const score = delta + Math.abs(mid(out[i]) - at)
-      if (delta > 0.35 || score >= best || text !== key(words[j])) continue
+      const right = mid(words[j])
+      const delta = Math.abs(left - right)
+      // Prefer close matches (especially for repeats). Allow a wider shift
+      // across the seam, where splitting would lose or duplicate the word.
+      const crosses = left < at ? right >= at : right < at
+      const score = delta + Math.abs(left - at) + (delta > 0.35 ? CONTEXT : 0)
+      if (delta > (crosses ? 1 : 0.35) || score >= best || text !== key(words[j])) continue
       best = score
       stop = i + 1
       start = j + 1
     }
   }
-  out.length = stop
+  // Keep uncontested speech when the new pass skipped the start of its
+  // window or returned no words. Do not duplicate a delayed first word.
+  const next = words[start]
+  if (!next) stop = out.length
+  else {
+    while (stop < out.length && out[stop].end <= next.start && key(out[stop]) !== key(next)) stop++
+  }
+  const dropped = out.splice(stop).concat(words.slice(0, start))
   for (const word of words.slice(start)) {
     const begin = Math.max(out.at(-1)?.end ?? at, word.start)
+    if (begin > word.start) dropped.push(word)
     if (word.end > begin) out.push({ ...word, start: begin })
+  }
+  // A rejected timing is still evidence against silence. Keep those gaps
+  // out of automatic edits, including when replaying stored window results.
+  if (!dropped.length) return
+  let i = stop
+  while (i && out[i - 1].end > at - CONTEXT) i--
+  for (; i < out.length; i++) {
+    const before = out[i - 1]?.end ?? 0
+    if (before >= at + CONTEXT) break
+    const after = out[i].start
+    if (after > before && dropped.some((w) => w.end > before + 1e-7 && w.start < after - 1e-7))
+      out[i] = { ...out[i], reviewBefore: true }
   }
 }
 

@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildPlan, edit, initial, tokenize, transcript, type Word } from '../src/edl'
-import { localRetakes, roughAction, roughItems } from '../src/rough'
+import {
+  buildPlan,
+  defaultFillers,
+  edit,
+  fillerKey,
+  fillerWords,
+  initial,
+  tokenize,
+  transcript,
+  type Token,
+  type Word,
+} from '../src/edl'
+import { localRetakes, roughAction, roughItems, selectedFiller } from '../src/rough'
 
 function timed(parts: string[], breaks: Record<number, number> = {}) {
   let clock = 0
@@ -102,6 +113,60 @@ test('a filler cannot take an acronym, a character in a word, a whole long ASR s
   }
   assert.deepEqual(roughItems(tokens), [])
   assert.deepEqual(roughItems(timed(['Um', '.'])), [])
+})
+
+function checkFillers(tokens: Token[], expected: string[], enabled = defaultFillers) {
+  // Quick edits lists all eligible chips, then applies only the enabled ones.
+  const allowed = new Set(fillerWords)
+  const quick = tokens.filter(
+    (t, i) => selectedFiller(tokens, i, allowed) && enabled.includes(fillerKey(t)),
+  )
+  assert.deepEqual(
+    quick.map((t) => t.text),
+    expected,
+  )
+  const rows = roughItems(tokens, [], { fillers: enabled }).filter((r) => r.kind === 'filler')
+  assert.deepEqual(
+    rows.map((r) => tokens[r.start].text),
+    expected,
+  )
+}
+
+test('Cantonese negation survives both cleanup paths even if the hesitation chip is enabled', () => {
+  const tokens = timed(['我', '唔', '同意。', '你', '唔', '可以去。', '唔，', '我想想。'])
+  checkFillers(tokens, [])
+  checkFillers(tokens, ['唔，'], [...defaultFillers, '唔'])
+  const original = initial(tokens)
+  const edited = edit(original, roughAction(roughItems(tokens)))
+  assert.deepEqual(buildPlan(edited.tokens, tokens.at(-1)!.end).cuts, [])
+  assert.match(transcript(edited.tokens), /我唔同意。你唔可以去。/)
+})
+
+test('preserve standalone responses, questions and split acknowledgements across both cleanup paths', () => {
+  for (const reply of ['嗯', '嗯。', '呃', 'Uh', 'Um']) {
+    const tokens = timed(['同意吗？', reply, '下一题。'], { 1: 0.6, 2: 0.7 })
+    tokens[2].speaker = 'B'
+    checkFillers(tokens, [])
+  }
+  for (const words of [
+    ['好了吗？', '嗯，', '可以了。'],
+    ['好了吗', '嗯', '可以了'],
+    ['好了', '？', '嗯', '可以了。'],
+    ['好了吗', '嗯'],
+    ['先这样。', '嗯', '。', '继续。'],
+    ['这里', '嗯？', '怎么了？'],
+    ['开始', '嗯', '嗯', '继续。'],
+    ['Well,', 'uh', 'huh,', 'I agree.'],
+    ['Well,', 'uh-', 'uh,', 'no.'],
+  ])
+    checkFillers(timed(words), [])
+  const answer = timed(['请回答。', '嗯，', '可以了。'])
+  answer[0].speaker = 'B'
+  checkFillers(answer, [])
+  const deletedContinuation = timed(['上一句。', '嗯，', '想想。'])
+  deletedContinuation[2].deleted = true
+  checkFillers(deletedContinuation, [])
+  checkFillers(timed(['我想', '嗯，', '再去一次。', 'Um,', 'yes.']), ['嗯，', 'Um,'])
 })
 
 test('long unlabelled gaps wait for review and shorter protected tails remain untouched', () => {

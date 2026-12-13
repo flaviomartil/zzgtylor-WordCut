@@ -102,7 +102,9 @@ export function parseTranscript(
       ),
     )
   // A completed interaction can still end early. The EDL independently protects this span.
-  const last = words[words.length - 1].end
+  // Speaker segments may arrive grouped by channel rather than by time.
+  words.sort((a, b) => a.start - b.start)
+  const last = words.reduce((end, w) => Math.max(end, w.end), 0)
   if (durationSeconds != null && durationSeconds - last > TAIL_LIMIT + 1e-7) {
     const secondsMissing = Math.ceil(durationSeconds - last)
     onWarning?.(

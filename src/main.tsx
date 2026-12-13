@@ -90,7 +90,7 @@ function Editor({
   const [original, setOriginal] = useState(false)
   const [mobileTools, setMobileTools] = useState(false)
   const [toast, setToast] = useState(notice)
-  const tail = tokens.at(-1)?.protected ? tokens.at(-1) : undefined
+  const tail = tokens.at(-1)?.kind === 'pause' && tokens.at(-1)?.protected ? tokens.at(-1) : undefined
   const [modal, setModal] = useState<DialogName | null>(
     tail && !track.partial ? 'tail' : project.previewRough ? 'rough' : null,
   )
@@ -298,7 +298,16 @@ function Editor({
     setSuggestions((prev) => prev.filter((v) => v !== s))
   }
   function change(indices: number[], batch = false) {
+    const overlaps = indices.some((i) => tokens[i].kind === 'word' && tokens[i].protected)
+    if (overlaps)
+      notify(
+        tr(
+          '重叠发言共用同一音轨，已保留这部分原音。',
+          'Overlapping voices share one track. Their audio was kept.',
+        ),
+      )
     indices = indices.filter((i) => !tokens[i].protected)
+    if (overlaps && !indices.length) return
     if (!indices.length) {
       if (track.partial)
         notify(tr('尾段已锁定，请先继续转写。', 'Continue transcription to edit the protected tail.'))
@@ -580,6 +589,7 @@ function Editor({
         {track.video && <VideoPreview track={track} p={p} plan={original ? uncut : edited} />}
         <Transcript
           locale={locale}
+          correct={() => open('correct')}
           rename={(name) => {
             setSpeaker(name)
             open('speaker')
@@ -669,7 +679,7 @@ function Editor({
             setJump(null)
             setHighlights(null)
             setSuggestions([])
-            if (next.tokens.at(-1)?.protected) setModal('tail')
+            if (next.tokens.at(-1)?.kind === 'pause' && next.tokens.at(-1)?.protected) setModal('tail')
             else {
               close()
               notify(
@@ -761,6 +771,23 @@ function Editor({
           accept={(list) => {
             close()
             presentSuggestions(list)
+          }}
+        />
+      )}
+      {modal === 'correct' && a === b && tokens[a]?.kind === 'word' && (
+        <Rename
+          correction
+          name={tokens[a].text}
+          close={close}
+          save={(to) => {
+            if (to !== tokens[a].text) {
+              setSuggestions([])
+              setNotes(null)
+              dispatch({ type: 'correct', index: a, to })
+              setDirty(true)
+              setSel(null)
+            }
+            close()
           }}
         />
       )}

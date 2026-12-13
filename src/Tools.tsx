@@ -68,6 +68,7 @@ export function Tools({
     }
     return { pauses, reviewGaps }
   }, [gaps, tokens, threshold, keep])
+  const uncertain = reviewGaps.some((i) => tokens[i].reviewBefore)
   const list = useMemo(() => {
     const map = new Map<string, number[]>()
     const allowed = new Set(fillerWords)
@@ -199,13 +200,22 @@ export function Tools({
                   className="batch check-gaps"
                   {...mark(reviewGaps)}
                   title={tr(
-                    '超过 5 秒的停顿需逐段确认',
-                    'Check each gap over 5 seconds before shortening it',
+                    '长停顿和转写时间不确定的片段需逐段确认',
+                    'Review long gaps and uncertain timestamps before shortening',
                   )}
-                  aria-label={tr(
-                    '试听 ' + reviewGaps.length + ' 处长停顿',
-                    'Review ' + reviewGaps.length + (reviewGaps.length === 1 ? ' long gap' : ' long gaps'),
-                  )}
+                  aria-label={
+                    uncertain
+                      ? tr(
+                          '试听 ' + reviewGaps.length + ' 处待确认停顿',
+                          'Review gaps with uncertain timing',
+                        )
+                      : tr(
+                          '试听 ' + reviewGaps.length + ' 处长停顿',
+                          'Review ' +
+                            reviewGaps.length +
+                            (reviewGaps.length === 1 ? ' long gap' : ' long gaps'),
+                        )
+                  }
                   onClick={() => {
                     preview(null)
                     rough({ threshold, keep, fillers: [], reviewGaps: true })

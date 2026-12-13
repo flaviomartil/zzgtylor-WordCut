@@ -29,21 +29,66 @@ async function enter(page: Page) {
   return { unexpected, models }
 }
 
-test('transcribes a LibriSpeech recording on device without a key or outgoing media', async ({
-  page,
-}, info) => {
-  const { unexpected, models } = await enter(page)
-  await file(page).setInputFiles('public/voice/before.wav')
-  await page.screenshot({ path: info.outputPath('import.png') })
-  await button(page, 'Transcribe locally').click()
-  await expect(dialog(page).getByRole('heading', { name: 'AI Rough Cut' })).toBeVisible({ timeout: 100000 })
-  await dialog(page).getByRole('button', { name: 'Close', exact: true }).click()
-  await expect(page.locator('.words').first()).toContainText(/after|all|and|his|the/i)
-  expect(await page.locator('.words [data-idx]').count()).toBeGreaterThan(5)
-  expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
-  expect(unexpected).toEqual([])
-  await page.screenshot({ path: info.outputPath('speech.png') })
-})
+// Word error rate for the fixed English clip, independent of case, punctuation,
+// word-boundary spans, and the visual pause chips. Keep contractions together.
+const normalize = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/['’]/gu, '')
+    .match(/[\p{L}\p{N}]+/gu) ?? []
+
+function wordErrorRate(reference: string[], actual: string[]) {
+  const row = Array.from({ length: actual.length + 1 }, (_, i) => i)
+  for (const expected of reference) {
+    let diagonal = row[0]++
+    actual.forEach((word, i) => {
+      const above = row[i + 1]
+      row[i + 1] = word === expected ? diagonal : 1 + Math.min(diagonal, above, row[i])
+      diagonal = above
+    })
+  }
+  return row[actual.length] / reference.length
+}
+
+for (const model of ['base', 'tiny'] as const) {
+  test(`LibriSpeech WER and private on-device transcription with ${model}`, async ({ page }, info) => {
+    const { unexpected, models } = await enter(page)
+    const select = page.getByLabel('Local model')
+    await expect(select).toHaveValue('base')
+    if (model === 'tiny') await select.selectOption('tiny')
+    await file(page).setInputFiles('public/voice/before.wav')
+    await expect(dialog(page)).toContainText(model === 'base' ? '101 MB' : '65 MB')
+    await page.screenshot({ path: info.outputPath('import.png') })
+    await button(page, 'Transcribe locally').click()
+    await expect(dialog(page).getByRole('status')).toContainText(
+      new RegExp('Whisper ' + model + ' .*%', 'i'),
+    )
+    await expect(dialog(page).getByRole('heading', { name: 'AI Rough Cut' })).toBeVisible({
+      timeout: 100000,
+    })
+    await dialog(page).getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(page.locator('.draft-btn.saved')).toBeVisible()
+    const words: { text: string }[] = JSON.parse(await readFile('public/voice/words.json', 'utf8'))
+    const reference = normalize(words.map((word) => word.text).join(' '))
+    const spoken = await page.locator('.words .token:not(.silence)').allTextContents()
+    const actual = normalize(spoken.join(' '))
+    expect(reference.length).toBeGreaterThan(0)
+    const wer = wordErrorRate(reference, actual)
+    console.log(
+      `LibriSpeech ${model} WER ${(wer * 100).toFixed(1)}% (${reference.length} reference words)`,
+      actual.join(' '),
+    )
+    // These regression limits describe one sample, not a quality claim for other recordings.
+    expect(wer).toBeLessThanOrEqual(model === 'base' ? 0.2 : 0.65)
+    expect(models.filter((url) => url.endsWith('.onnx'))).toHaveLength(2)
+    expect(models.every((url) => url.includes('whisper-' + model + '/'))).toBe(true)
+    await page.screenshot({ path: info.outputPath('speech.png') })
+    await button(page, 'Import').click()
+    await select.selectOption(model)
+    await expect(dialog(page)).toContainText('Cached')
+    expect(unexpected).toEqual([])
+  })
+}
 
 test('imports a real MP4, applies a rough cut and exports H.264/AAC', async ({ page }, info) => {
   const { unexpected, models } = await enter(page)

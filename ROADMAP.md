@@ -2,6 +2,11 @@
 
 [Try WordCut](https://zzgtylor.github.io/WordCut/) · [Open issues](https://github.com/zzgtylor/WordCut/issues) · [First contributions](https://github.com/zzgtylor/WordCut/labels/good%20first%20issue) · [Help wanted](https://github.com/zzgtylor/WordCut/labels/help%20wanted)
 
+## [Version 0.4.2 — Reliability Update](./docs/v0.4.2.md)
+
+- Protect short answers, negations, shared speech and uncertain gaps. Preserve audio outside picture boundaries and recover compatible drafts after decoder changes.
+- New imports default to Whisper Base. Correct a word without moving its timestamps. [Compare the two local models on the same recording](./docs/v0.4.2.md#evidence-and-limits).
+
 ## [Version 0.4.1](./docs/v0.4.1.md)
 
 - MP3 frame indexing, protected recovery of missing tails, clean clipboard text, individual review of gaps over five seconds and safeguards for unsaved work.
@@ -42,4 +47,4 @@ Prioritize failures that lose edits or corrupt timing. Then use the listening an
 
 ## 中文
 
-0.4.1 加强了 MP3 尾段、复制、长停顿和自动保存保护。默认在本机转写，可以先试剪一分钟，再继续转写并保留修改。转写后可直接检查粗剪建议，支持的浏览器还能导出 MP4。接下来重点验证本地转写准确率、续转边界、手机竖屏素材和导出后的音画同步，同时继续跟踪真实 Gemini 转写、长时间会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。
+0.4.2 增加重叠发言与识别冲突保护、逐词校正、音视频时长校验和草稿恢复。0.4.1 加强了 MP3 尾段、复制、长停顿和自动保存保护。默认在本机转写，可以先试剪一分钟，再继续转写并保留修改。转写后可直接检查粗剪建议，支持的浏览器还能导出 MP4。接下来重点验证本地转写准确率、续转边界、手机竖屏素材和导出后的音画同步，同时继续跟踪真实 Gemini 转写、长时间会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。

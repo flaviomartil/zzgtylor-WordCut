@@ -186,9 +186,7 @@ export function RoughDialog({
   return (
     <Modal
       className="rough-dialog"
-      title={
-        gapsOnly ? tr('试听长停顿', 'Review long gaps') : tr('AI Rough Cut · 一键智能粗剪', 'AI Rough Cut')
-      }
+      title={gapsOnly ? tr('试听停顿', 'Review gaps') : tr('AI Rough Cut · 一键智能粗剪', 'AI Rough Cut')}
       close={close}
     >
       <div className="rough-summary">
@@ -267,8 +265,8 @@ export function RoughDialog({
         <div className="rough-caution">
           <span>
             {tr(
-              `${listen.length} 段停顿超过 5 秒，可能含人声或音乐。请试听后逐段勾选。`,
-              `${listen.length} ${listen.length === 1 ? 'gap' : 'gaps'} over 5 s may contain speech or music. Listen and select individually.`,
+              `${listen.length} 段停顿较长或转写时间不确定，可能含人声或音乐。请试听后逐段勾选。`,
+              `${listen.length} ${listen.length === 1 ? 'gap' : 'gaps'} with long or uncertain timing may contain speech or music. Listen and select individually.`,
             )}
           </span>
           {!gapsOnly && (
@@ -336,7 +334,7 @@ export function RoughDialog({
                       </option>
                     ),
                 )}
-                {listen.length > 0 && <option value="listen">{tr('超过 5 秒', 'Over 5 s')}</option>}
+                {listen.length > 0 && <option value="listen">{tr('待试听', 'Listen first')}</option>}
               </select>
             )}
             {selectable && (

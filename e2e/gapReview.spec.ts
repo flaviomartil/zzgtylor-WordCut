@@ -110,3 +110,45 @@ test('global and category toggles only enable ordinary gaps and side-panel revie
   await expect(page.locator('.stats strong')).toHaveText('00:10.3')
   await expect(button(page, 'Review 1 long gap')).toBeVisible()
 })
+
+test('an overlapping reply is readable, locked against cutting and correctable after reload', async ({
+  page,
+}) => {
+  await page.goto('./')
+  await button(page, 'Import').click()
+  const dialog = page.getByRole('dialog')
+  const inputs = dialog.locator('input[type=file]')
+  await inputs.first().setInputFiles({ name: 'shared.wav', mimeType: 'audio/wav', buffer: silence(3) })
+  await button(page, 'Project / JSON').click()
+  const words = [
+    { speaker: 'A', text: 'Really?', start: 0, end: 2 },
+    { speaker: 'B', text: 'Yeas!', start: 0.5, end: 0.9 },
+    { speaker: 'A', text: 'Go on.', start: 2.4, end: 3 },
+  ]
+  await inputs
+    .last()
+    .setInputFiles({
+      name: 'words.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(words)),
+    })
+  await button(page, 'Open project').click()
+  await expect(dialog).toHaveCount(0)
+  const reply = page.locator('.words .token').nth(1)
+  await expect(reply).toHaveText('Yeas!')
+  await reply.click()
+  await page.keyboard.press('Backspace')
+  await expect(reply).not.toHaveClass(/deleted/)
+  await button(page, 'Correct word').click()
+  await dialog.getByLabel('Corrected text').fill('Yes!')
+  await button(page, 'Save').click()
+  await expect(reply).toHaveText('Yes!')
+  await expect(page.locator('.draft-btn.saved')).toBeVisible()
+  await page.reload()
+  await expect(reply).toHaveText('Yes!')
+  await button(page, 'Undo').click()
+  await expect(reply).toHaveText('Yeas!')
+  await button(page, 'Redo').click()
+  await expect(reply).toHaveText('Yes!')
+  await expect(page.locator('.stats strong')).toHaveText('00:03.0')
+})

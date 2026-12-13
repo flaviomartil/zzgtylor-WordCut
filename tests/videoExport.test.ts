@@ -4,7 +4,26 @@ import { readFile } from 'node:fs/promises'
 import { buildPlan, tokenize, type Plan, type Word } from '../src/edl'
 import type { Track } from '../src/project'
 import { videoClock, videoSettings } from '../src/videoSettings'
-import { encodeMp4, movieDownload } from '../src/videoExport'
+import { encodeMp4, movieDownload, movieFrames } from '../src/videoExport'
+import {
+  Input,
+  MP4,
+  BlobSource,
+  EncodedPacketSink,
+  Output,
+  MovOutputFormat,
+  AudioSample,
+  AudioSampleSource,
+  BufferTarget,
+  EncodedVideoPacketSource,
+  InputAudioTrack,
+  VideoSample,
+  type VideoSampleSink,
+} from 'mediabunny'
+import { previewCue } from '../src/videoSync'
+import { makeTrack } from '../src/media'
+import { encodeWav } from '../src/wav'
+import { timelineXml } from '../src/exports'
 
 const example = { width: 960, height: 540, fps: 25 }
 
@@ -107,5 +126,140 @@ test('cancelled, audio-only and empty edits never commit a destination file', as
     )
     assert.deepEqual(events, ['abort'])
     assert.equal(stream.locked, false)
+  }
+})
+
+// Remux the bundled H.264 keyframe and actual PCM into QuickTime with
+// independent track boundaries. No FFmpeg or browser codecs required.
+async function movie(videoStart: number, videoEnd: number, audioStart = 0, audioEnd = 8) {
+  const src = new Input({
+    formats: [MP4],
+    source: new BlobSource(new Blob([await readFile('public/examples/before.mp4')])),
+  })
+  const track = (await src.getPrimaryVideoTrack())!
+  const packet = (await new EncodedPacketSink(track).getFirstKeyPacket())!
+  const decoderConfig = (await track.getDecoderConfig())!
+  src.dispose()
+  const out = new Output({ format: new MovOutputFormat(), target: new BufferTarget() })
+  const video = new EncodedVideoPacketSource('avc')
+  const audio = new AudioSampleSource({ codec: 'pcm-s16' })
+  out.addVideoTrack(video, { frameRate: 25 })
+  out.addAudioTrack(audio)
+  await out.start()
+  for (let i = videoStart * 25; i < videoEnd * 25; i++) {
+    await video.add(packet.clone({ timestamp: i / 25 }), { decoderConfig })
+  }
+  const pcm = new AudioSample({
+    data: new Float32Array(48000 * (audioEnd - audioStart)).fill(0.25),
+    format: 'f32-planar',
+    numberOfChannels: 1,
+    sampleRate: 48000,
+    timestamp: audioStart,
+  })
+  await audio.add(pcm)
+  pcm.close()
+  await out.finalize()
+  return new File([out.target.buffer!], 'offset.mov', { type: 'video/quicktime' })
+}
+
+test('MOV keeps speech before or after picture and aligns preview, MP4 and XML', async () => {
+  for (const [start, end] of [
+    [0, 3],
+    [2, 8],
+    [0, 8],
+  ]) {
+    const track = await makeTrack(await movie(start, end))
+    try {
+      assert.deepEqual(track.picture, { start, end })
+      assert.equal(track.duration, 8)
+      const plan = buildPlan([], track.duration)
+      const wav = await encodeWav(track.buffer, plan.clips)
+      const samples = new DataView(await wav.arrayBuffer())
+      assert.equal(wav.size, 44 + 8 * 48000 * 2)
+      for (const pos of [44, wav.size - 2]) assert.ok(samples.getInt16(pos, true) > 8000)
+      for (const format of ['fcpxml', 'xml'] as const) {
+        if (start || end < track.duration) assert.throws(() => timelineXml(track, plan, format), /MP4/)
+        else assert.ok(timelineXml(track, plan, format).includes('offset.mov'))
+      }
+      // Decode only requested frames. A white pixel marks real picture.
+      const sink: Pick<VideoSampleSink, 'samplesAtTimestamps'> = {
+        async *samplesAtTimestamps(times) {
+          for await (const t of times) {
+            assert.ok(t >= start && t < end)
+            yield new VideoSample(new Uint8Array(6).fill(235), {
+              format: 'I420',
+              codedWidth: 2,
+              codedHeight: 2,
+              timestamp: t,
+            })
+          }
+        },
+      }
+      const clock = videoClock(plan, track.duration, videoSettings(track.video!), 0)
+      let i = 0
+      for await (const frame of movieFrames(sink, clock, track.picture, 2, 2)) {
+        const at = (i++ + 0.5) / 25
+        const cue: NonNullable<ReturnType<typeof previewCue>> = previewCue(plan, at, track.picture)!
+        assert.equal(cue.target, at)
+        assert.equal(cue.audioOnly, at < start || at >= end)
+        assert.equal(frame.timestamp, at)
+        const data = new Uint8Array(6)
+        await frame.copyTo(data)
+        assert.equal(data[0], cue.audioOnly ? 16 : 235)
+        frame.close()
+      }
+      assert.equal(i, 200)
+    } finally {
+      track.buffer.dispose?.()
+    }
+  }
+})
+
+test('MOV offsets late audio and pads shorter audio with silence without shortening picture', async () => {
+  const track = await makeTrack(await movie(0, 8, 2, 6))
+  try {
+    assert.equal(track.duration, 8)
+    for (const [t, level] of [
+      [1, 0],
+      [2, 0.25],
+      [5, 0.25],
+      [7, 0],
+    ]) {
+      const sample = t * track.buffer.sampleRate
+      assert.equal((await track.buffer.read(sample, sample + 1))[0][0], level)
+    }
+  } finally {
+    track.buffer.dispose?.()
+  }
+})
+
+test('a native decoder cannot silently substitute only part of a movie', async (t) => {
+  const file = await movie(0, 3)
+  t.mock.method(InputAudioTrack.prototype, 'canDecode', async () => false)
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'OfflineAudioContext')
+  Object.defineProperty(globalThis, 'OfflineAudioContext', {
+    configurable: true,
+    value: class {
+      async decodeAudioData() {
+        return {
+          length: 3 * 48000,
+          sampleRate: 48000,
+          numberOfChannels: 1,
+          duration: 3,
+          getChannelData: () => new Float32Array(3 * 48000).fill(0.25),
+        }
+      }
+    },
+  })
+  try {
+    await assert.rejects(makeTrack(file), /complete audio|完整解码/)
+    const track = await makeTrack(await movie(0, 8, 2, 5))
+    assert.equal(track.duration, 8)
+    const read = async (at: number) => [...(await track.buffer.read(at - 1, at + 1))[0]]
+    assert.deepEqual(await read(2 * 48000), [0, 0.25])
+    assert.deepEqual(await read(5 * 48000), [0.25, 0])
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'OfflineAudioContext', original)
+    else Reflect.deleteProperty(globalThis, 'OfflineAudioContext')
   }
 })

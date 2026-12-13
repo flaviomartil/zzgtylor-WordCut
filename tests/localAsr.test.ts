@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { transcribeLocal, type AsrRequest, type AsrResponse } from '../src/localAsr'
+import { buildPlan, edit, gapStatus, initial, tokenize, type Word } from '../src/edl'
 import {
   alignedWords,
   mergeWindow,
@@ -102,6 +103,94 @@ test('two overlapping Whisper calls keep one common word despite timestamp shift
     out.map((w) => w.text),
     ['Before', 'Wait,', 'wait', 'right', 'next'],
   )
+})
+
+test('a shifted negation survives the boundary and neither edit tool can trim its other timing', () => {
+  const [first, second] = windows(0, 42)
+  const out = alignedWords(
+    [
+      { text: '应该', timestamp: [18.7, 19] },
+      { text: '不是', timestamp: [20.1, 20.4] },
+    ],
+    first,
+    'A',
+  )
+  const next = alignedWords(
+    [
+      { text: '不是', timestamp: [1.6, 1.9] },
+      { text: '去', timestamp: [3, 3.3] },
+    ],
+    second,
+    'A',
+  )
+  mergeWindow(out, next, second.from)
+  assert.equal(out.map((w) => w.text).join(''), '应该不是去')
+  const tokens = tokenize(out, 42)
+  const gap = tokens.findIndex((t) => t.start === 19)
+  assert.equal(gapStatus(tokens[gap], 0.8, 0.3), 'review')
+  const all = tokens.map((_, i) => i)
+  const h = initial(tokens)
+  for (const result of [
+    edit(h, { type: 'shorten', indices: all, threshold: 0.8, keep: 0.3 }),
+    edit(h, { type: 'rough', indices: [], gaps: all, threshold: 0.8, keep: 0.3 }),
+  ]) {
+    assert.deepEqual(buildPlan(result.tokens, 42).cuts, [])
+  }
+})
+
+test('one-sided speech survives an empty pass and disputed gaps do not block normal pauses', () => {
+  const word = (text: string, start: number) => ({ text, start, end: start + 0.2, speaker: 'A' })
+  const left: Word[] = [word('first', 18.8), word('only', 20.1)]
+  mergeWindow(left, [], 20)
+  assert.equal(left.at(-1)?.text, 'only')
+  const out: Word[] = [word('first', 18.8)]
+  mergeWindow(out, [word('uncertain', 19.5), word('next', 21), word('last', 23)], 20)
+  const tokens = tokenize(out, 42)
+  const status = (start: number) =>
+    gapStatus(
+      tokens.find((t) => t.start === start)!,
+      0.8,
+      0.3,
+    )
+  assert.equal(status(19), 'review')
+  assert.equal(status(21.2), 'ready')
+})
+
+test('an earlier first estimate does not duplicate the word or expose the later estimate to a cut', () => {
+  const out: Word[] = [{ text: 'Wait,', start: 19.6, end: 19.9, speaker: 'A' }]
+  mergeWindow(
+    out,
+    [
+      { text: 'wait', start: 20.1, end: 20.4, speaker: 'A' },
+      { text: 'here', start: 21, end: 21.3, speaker: 'A' },
+    ],
+    20,
+  )
+  assert.deepEqual(
+    out.map((w) => w.text),
+    ['Wait,', 'here'],
+  )
+  const tokens = tokenize(out, 42)
+  const gap = tokens.find((t) => t.start === 19.9)!
+  assert.equal(gapStatus(gap, 0.8, 0.3), 'review')
+})
+
+test('the clipped start of a conflicting word is still evidence against silence', () => {
+  const out: Word[] = [
+    { text: 'first', start: 19, end: 19.9, speaker: 'A' },
+    { text: 'join', start: 20.75, end: 20.85, speaker: 'A' },
+  ]
+  mergeWindow(
+    out,
+    [
+      { text: 'join', start: 19.8, end: 19.9, speaker: 'A' },
+      { text: 'next', start: 20.1, end: 21.1, speaker: 'A' },
+    ],
+    20,
+  )
+  assert.equal(out.at(-1)?.start, 20.85)
+  const gap = tokenize(out, 42).find((t) => t.start === 19.9)!
+  assert.equal(gapStatus(gap, 0.8, 0.3), 'review')
 })
 
 function simulate(t: TestContext, respond: (message: AsrRequest, reply: (v: AsrResponse) => void) => void) {

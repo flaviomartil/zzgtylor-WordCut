@@ -1,6 +1,8 @@
 import { tr } from './i18n'
 
 export interface Word {
+  /** Source alignment was uncertain in the gap immediately before this word. */
+  reviewBefore?: boolean
   text: string
   start: number
   end: number
@@ -9,9 +11,11 @@ export interface Word {
 export interface Token extends Word {
   kind: 'word' | 'pause'
   deleted: boolean
+  /** Keep recognition and spelling corrections separate from media edits. */
+  originalText?: string
   /** Seconds left in a shortened gap. Original timestamps are never rewritten. */
   keep?: number
-  /** A preview or unexpectedly long untranscribed tail must stay intact. */
+  /** Locked media includes overlapping speech and untranscribed tails. */
   protected?: boolean
 }
 export type Range = { start: number; end: number }
@@ -24,7 +28,7 @@ const epsilon = 1e-7
 /** A time span without word labels may still contain speech. Always use the
  * original span to decide if the user needs to check it, including old drafts. */
 export function needsGapReview(t: Token) {
-  return t.kind === 'pause' && t.end - t.start > 5 + epsilon
+  return t.kind === 'pause' && (!!t.reviewBefore || t.end - t.start > 5 + epsilon)
 }
 
 export function gapStatus(t: Token, threshold: number, keep: number) {
@@ -38,7 +42,7 @@ export function gapStatus(t: Token, threshold: number, keep: number) {
   return needsGapReview(t) ? 'review' : 'ready'
 }
 
-/** Preserve word offsets. Only an overlap is clamped to the preceding word's end. */
+/** A single mixed track cannot cut overlapping voices independently. Preserve both labels and lock their shared audio. */
 export function tokenize(words: readonly Word[], duration: number): Token[] {
   if (!(duration > 0 && Number.isFinite(duration)))
     throw new Error(tr('音频时长无效。', 'Invalid recording duration.'))
@@ -58,7 +62,7 @@ export function tokenize(words: readonly Word[], duration: number): Token[] {
           'Check the word timestamps. Start and end times must be nonnegative seconds.',
         ),
       )
-    const start = Math.max(prevEnd, word.start),
+    const start = word.start,
       end = Math.min(duration, word.end)
     const text = word.text.trim()
     if (!text) continue
@@ -77,11 +81,20 @@ export function tokenize(words: readonly Word[], duration: number): Token[] {
         speaker: out.at(-1)?.speaker ?? speaker,
         start: prevEnd,
         end: start,
+        ...(word.reviewBefore === true ? { reviewBefore: true } : {}),
         deleted: false,
       })
     }
-    out.push({ text, start, end, speaker, kind: 'word', deleted: false })
-    prevEnd = end
+    const token: Token = { text, start, end, speaker, kind: 'word', deleted: false }
+    if (start < prevEnd) {
+      const previous = out.at(-1)!
+      // Starts must remain sorted for binary search, playback and captions.
+      if (start < previous.start)
+        throw new Error(tr('逐词时间戳顺序错误。', 'Word start times are out of order.'))
+      previous.protected = token.protected = true
+    }
+    out.push(token)
+    prevEnd = Math.max(prevEnd, end)
   }
   if (!out.length)
     throw new Error(
@@ -175,7 +188,7 @@ export function buildPlan(tokens: readonly Token[], duration: number, original =
   if (!original)
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
-      if (token.kind === 'word') previousSpeechEnd = token.end
+      if (token.kind === 'word') previousSpeechEnd = Math.max(previousSpeechEnd, token.end)
       if (token.protected) continue
       if (token.deleted) {
         const next = tokens[i + 1]
@@ -194,7 +207,11 @@ export function buildPlan(tokens: readonly Token[], duration: number, original =
         // of the recording, retain the part immediately adjoining speech.
         // A recovered untranscribed tail may follow a former end gap.
         const left =
-          i === 0 ? 0 : i === tokens.length - 1 || tokens[i + 1]?.protected ? token.keep : token.keep / 2
+          i === 0
+            ? 0
+            : i === tokens.length - 1 || (tokens[i + 1]?.protected && tokens[i + 1].kind === 'pause')
+              ? token.keep
+              : token.keep / 2
         cut(token.start + left, token.end - (token.keep - left))
       }
     }
@@ -247,6 +264,7 @@ export type Patch =
   | (RoughCut & { prior: (number | null)[] })
   | { type: 'toggle'; indices: number[] }
   | { type: 'shorten'; indices: number[]; keep: number; prior: (number | null)[] }
+  | { type: 'correct'; indices: number[]; from: string; to: string }
   | { type: 'rename'; indices: number[]; from: string; to: string }
 export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[] }
 export type Edit =
@@ -255,6 +273,7 @@ export type Edit =
   | { type: 'complete'; history: History }
   | { type: 'toggle'; indices: number[] }
   | { type: 'shorten'; indices: number[]; keep: number; threshold?: number }
+  | { type: 'correct'; index: number; to: string }
   | { type: 'rename'; from: string; to: string }
   | { type: 'undo' }
   | { type: 'redo' }
@@ -267,6 +286,21 @@ function patchFor(
   tokens: Token[],
   action: Exclude<Edit, { type: 'reset' | 'complete' | 'undo' | 'redo' }>,
 ): Patch | null {
+  if (action.type === 'correct') {
+    const token = tokens[action.index]
+    const to = action.to.trim()
+    if (
+      !token ||
+      token.kind !== 'word' ||
+      token.deleted ||
+      !to ||
+      to === token.text ||
+      to.length > 120 ||
+      /[\r\n]/.test(to)
+    )
+      return null
+    return { type: 'correct', indices: [action.index], from: token.text, to }
+  }
   if (action.type === 'rename') {
     const from = action.from,
       to = action.to.trim()
@@ -352,7 +386,12 @@ export function edit(h: History, action: Edit): History {
   patch.indices.forEach((i, j) => {
     const t = tokens[i]
     if (!t) return
-    if (patch.type === 'rename') {
+    if (patch.type === 'correct') {
+      const originalText = t.originalText ?? t.text
+      const text = backwards ? patch.from : patch.to
+      tokens[i] = { ...t, text, originalText }
+      if (text === originalText) delete tokens[i].originalText
+    } else if (patch.type === 'rename') {
       tokens[i] = { ...t, speaker: backwards ? patch.from : patch.to }
     } else if (!t.protected) {
       if (patch.type === 'toggle') tokens[i] = { ...t, deleted: !t.deleted }
@@ -376,7 +415,7 @@ export const fmt = (seconds: number, tenth = false) => {
   )
 }
 export const fillerKey = (t: Token) => t.text.replace(/[\s\p{P}]/gu, '').toLowerCase()
-export const defaultFillers = ['呃', '额', '嗯', '唔', 'um', 'uh']
+export const defaultFillers = ['呃', '额', '嗯', 'um', 'uh']
 export const fillerWords = [
   '嗯',
   '呃',

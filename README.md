@@ -4,7 +4,7 @@
 
 **[Open WordCut ↗](https://zzgtylor.github.io/WordCut/)** · [Listen to a real voice](https://zzgtylor.github.io/WordCut/voice/) · [Watch before & after](https://zzgtylor.github.io/WordCut/examples/) · [中文说明](#中文说明)
 
-[0.4.1 changes & MP3 recovery](./docs/v0.4.1.md) · [Run locally](#run-locally) · [Compare editors](./docs/comparison.md) · [Test results](./docs/benchmarks.md) · [Roadmap](./ROADMAP.md) · [Contribute](./CONTRIBUTING.md)
+[v0.4.2 — Reliability Update](./docs/v0.4.2.md) · [MP3 recovery](./docs/v0.4.1.md) · [Run locally](#run-locally) · [Compare editors](./docs/comparison.md) · [Test results](./docs/benchmarks.md) · [Roadmap](./ROADMAP.md) · [Contribute](./CONTRIBUTING.md)
 
 [![In 15 seconds, watch a false start disappear, three pauses shrink and the edited captions export to SRT.](./docs/wordcut-15s.gif)](https://zzgtylor.github.io/WordCut/)
 
@@ -14,7 +14,7 @@
 
 ## Try your own file
 
-1. Drop a recording or video with sound into [WordCut](https://zzgtylor.github.io/WordCut/). Keep **On device** selected. Choose Tiny for speed or Base to try a larger model. The first local run needs about 65 MB for Tiny or 101 MB for Base, including shared runtime files.
+1. Drop a recording or video with sound into [WordCut](https://zzgtylor.github.io/WordCut/). Keep **On device** selected. Base is the default. Choose Tiny for a faster first pass. The first local run needs about 65 MB for Tiny or 101 MB for Base, including shared runtime files.
 2. Choose **Transcribe locally** for the whole recording or **Try 60 s** for the first minute. Leave **Preview rough cut after transcription** checked to review suggestions automatically. Listen to each suggestion and uncheck anything you want to keep.
 3. Apply the cuts and choose **Export**. Use **MP4** for a video, or **MP3** for a podcast. You can undo the entire rough cut in one step.
 
@@ -28,7 +28,7 @@ Open the English sample and click **AI Rough Cut** at the top of Quick edits. Wo
 - **Review edits** lets you audition a join and deselect individual suggestions or a whole category. The estimate follows your selection.
 - **Apply all** commits the selected changes. One undo restores the previous edit. Closing the dialog leaves the project untouched.
 
-The first pass runs locally. It looks for consecutive repeats and restart cues like “let me start over,” then checks your selected fillers and pause settings. Both Quick edits and Rough Cut leave gaps longer than five seconds unchecked because they might contain music or missed speech. Choose **Review** to listen and opt in to each one. Even Select all leaves these gaps alone. When a key is configured, **Check with Gemini** optionally sends the retained words and indices to Google for a second pass. It can incur charges. Review the results, especially deliberate repetition.
+The first pass runs locally. It looks for consecutive repeats and restart cues like “let me start over,” then checks your selected fillers and pause settings. Both Quick edits and Rough Cut leave gaps over five seconds and gaps with conflicting transcription times unchecked because they might contain music or missed speech. Choose **Review** to listen and opt in to each one. Even Select all leaves these gaps alone. When a key is configured, **Check with Gemini** optionally sends the retained words and indices to Google for a second pass. It can incur charges. Review the results, especially deliberate repetition.
 
 ## Check the results
 
@@ -56,11 +56,12 @@ Use a recent desktop browser over HTTPS or localhost. WordCut edits one source a
 
 ### Local transcription
 
-The default **On device** mode runs multilingual Whisper Tiny. Base takes more time and can make different errors. Test both on the first minute before choosing. Select **Chinese · Simplified** to convert the local transcript to simplified Chinese. Auto-detect preserves the model’s spelling. Download progress includes an estimate once the browser has measured its speed. Longer transcriptions estimate the remaining time from completed windows. A failed local run never switches to Gemini automatically. WordCut tries WebGPU on compatible devices and can run on the CPU using WebAssembly. The browser caches model files when storage is available. A slow device or a noisy recording is a good reason to try **the first 60 seconds** before committing to a long job.
+The default **On device** mode runs multilingual Whisper Base. Tiny is faster and uses less memory. Test both on the first minute before choosing. Select **Chinese · Simplified** to convert the local transcript to simplified Chinese. Auto-detect preserves the model’s spelling. Download progress includes an estimate once the browser has measured its speed. Longer transcriptions estimate the remaining time from completed windows. A failed local run never switches to Gemini automatically. WordCut tries WebGPU on compatible devices and can run on the CPU using WebAssembly. The browser caches model files when storage is available. A slow device or a noisy recording is a good reason to try **the first 60 seconds** before committing to a long job.
 
 - With **Try 60 s**, WordCut verifies the file in the background after reading the timeline. Start editing the first minute while it finishes. Wait for verification before continuing transcription or saving a draft or JSON backup. Shorter recordings are transcribed in full. **The rest of a longer recording stays in audio and video exports.** WordCut locks that section against cuts until you continue transcription. Captions and text only cover recognized speech.
 - Choose **Continue transcription** to process the rest with your edits and undo history intact. Check the words around the one-minute boundary. A phrase that crosses it may be split.
 - If a long local transcription stops, reopen the same file in the same browser and site with the same language and model, then restart the same operation. For an interrupted continuation, use **Continue transcription** in the saved preview. WordCut can resume at the last saved window. Unverified previews do not use checkpoints.
+- Click a word and choose **Correct word** to fix the transcript and captions while keeping the original sound and timestamps. You can undo a correction. A lock on a word marks overlapping speech on one track. Both speakers stay in the transcript.
 - Local transcription assigns one speaker. Timings are approximate. Check names, numbers and word boundaries by ear. For an interview with speaker labels, import your own word timings or use the optional Gemini path below.
 
 ### Other ways to import
@@ -107,7 +108,7 @@ XML schemas and timing are tested programmatically. Verify a short edit in your 
 
 ## Storage and privacy
 
-Most projects use EDL v2. Previews use v3 to remember the boundary, language and model. A restored MP3 may use v4 to preserve a separate locked tail. Use WordCut 0.4.1 or later to reopen these backups. Existing v1 through v3 projects still open. [Recover an older MP3 project](./docs/v0.4.1.md#recover-an-older-mp3-edit).
+Most projects use EDL v2. Previews use v3 to remember the boundary, language and model. Recovered projects may use v4 to preserve a separate locked tail. Use WordCut 0.4.2 or later to reopen these backups. Existing v1 through v3 projects still open. [Recover an older MP3 project](./docs/v0.4.1.md#recover-an-older-mp3-edit).
 
 The app has no application server. IndexedDB stores the original media, transcript, edits and up to 100 undo steps on this device. Refreshing restores the most recently saved draft. Clearing site data removes drafts. If saving fails, cancel the switch, retry saving or back up the current edits as JSON. A download does not mark a draft as saved. Keep the original separately. **Copy** includes retained words only. Treat JSON as private because it includes deleted words.
 
@@ -173,6 +174,8 @@ Can you test a short timeline in your video editor, or share a case where a fill
 
 ## 中文说明
 
+[查看 v0.4.2 可靠性更新](./docs/v0.4.2.md#中文说明) · 选中一个词，点击「校正文字」可更正文稿和字幕，原声与时间戳保持不变。锁图标表示重叠发言共用音轨，文稿与字幕会保留双方内容。
+
 **把自己的录音或视频拖进字剪，删掉文稿里的词就能剪掉对应片段。** 默认在浏览器本地转写，无需注册、填写密钥或上传素材。试听粗剪后，可以直接导出 MP4、音频或字幕。原文件保持完整。
 
 **[打开字剪](https://zzgtylor.github.io/WordCut/)** · [英文原音 30.0 秒](./public/demo-en.mp3) → [剪后 22.4 秒](./docs/after.mp3) · [配套字幕](./docs/after.srt)
@@ -181,7 +184,7 @@ Can you test a short timeline in your video editor, or share a case where a fill
 
 ### 用自己的素材试剪
 
-1. 拖入录音或带音轨的 MP4、MOV，保留默认的本地转写。默认选用 Whisper Tiny，首次加载约 65 MB。也可选较慢的 Base，首次加载约 101 MB。下载时会显示进度和预计等待时间，浏览器会在存储允许时缓存。设备支持时优先使用 WebGPU，也可通过 WebAssembly 在 CPU 上运行。
+1. 拖入录音或带音轨的 MP4、MOV，保留默认的本地转写。默认选用 Whisper Base，首次加载约 101 MB。也可选更快的 Tiny，首次加载约 65 MB。下载时会显示进度和预计等待时间，浏览器会在存储允许时缓存。设备支持时优先使用 WebGPU，也可通过 WebAssembly 在 CPU 上运行。
 2. 可自动识别语言，也可指定「中文 · 简体」或英语。选「试剪前 60 秒」先检查人名、数字和剪口。打开时间轴后，后台会同步校验原片。校验完成后才可保存草稿、备份和续转。点「继续转写」会保留已做的修改和撤销记录。**未转写的尾段会锁定，并保留在导出的音视频中。** 字幕和文稿只覆盖已识别的讲话。
 3. 保留默认勾选的「转写后预览智能粗剪」，就能在转写完成时直接查看建议。先听效果，再勾选要应用的修改。想手动剪时，关闭预览即可。
 4. 导入视频后，在编辑器或智能粗剪中按文稿跳转，画面会跟随试听。导入时会检查编解码器并估计成片大小。「导出 → MP4」会按剪后时长重新估算。浏览器需要能解码原片并通过 WebCodecs 编码 H.264，音频采用 AAC。默认最高 1080p，不会放大小画面。也可选 720p、480p、360p 或设备支持的原始分辨率。字幕单独导出。
@@ -192,7 +195,7 @@ Can you test a short timeline in your video editor, or share a case where a fill
 
 ### 一键智能粗剪
 
-打开英文示例，点击右上方的 **AI Rough Cut · 一键智能粗剪**。小屏幕请先打开「快捷剪辑」。首轮在本机查找重复表达、已勾选的语气词和长停顿，使用当前停顿阈值和保留时长。粗剪默认不勾选超过 5 秒的停顿，建议先试听是否有音乐或漏识别的人声。可以切换剪前、剪后，检查每处修改，取消部分建议后再应用。整批修改只需一次撤销。已配置密钥时，可另选「用 Gemini 补查重录」，此时才会发送保留文字与编号，调用可能产生费用。
+打开英文示例，点击右上方的 **AI Rough Cut · 一键智能粗剪**。小屏幕请先打开「快捷剪辑」。首轮在本机查找重复表达、已勾选的语气词和长停顿，使用当前停顿阈值和保留时长。粗剪默认不勾选超过 5 秒或识别时间有冲突的停顿，建议先试听是否有音乐或漏识别的人声。可以切换剪前、剪后，检查每处修改，取消部分建议后再应用。整批修改只需一次撤销。已配置密钥时，可另选「用 Gemini 补查重录」，此时才会发送保留文字与编号，调用可能产生费用。
 
 英文示例默认粗剪剩 22.7 秒，保留开头的 “Well,”。上方动图按手动方式多删了这个词，得到 22.4 秒。两者均可复现。
 
@@ -203,7 +206,7 @@ Can you test a short timeline in your video editor, or share a case where a fill
 安装 Node.js 24，在项目根目录执行 `npm ci` 和 `npm run dev`，打开终端显示的本地地址。首次启动或构建会联网拉取并校验模型文件，也可以提前执行 `npm run prepare:local`。首次打开会按浏览器语言显示界面，顶栏可切换中英文。通过「导入」可以随时打开两段免密钥示例。未配置密钥时，示例的 AI 工具直接使用本地预置结果。英文示例标出「Wait, let me start over.」，中文示例标出迟疑语气词。播客章节会跟随剪辑后的时间轴更新。
 
 1. 拖选一段口误，按 **Backspace** 删除，再选中删除线文字按同一个键即可恢复。按 **空格** 试听，按 **⌘ / Ctrl + Z** 撤销。
-2. 「缩短停顿」默认将超过 0.8 秒且不超过 5 秒的空白压到 0.3 秒，可改为 0.25 或 0.2 秒。更长的空白请逐段试听并勾选。点击已缩短的停顿可单独还原。批量删语气词默认只选呃、额、嗯、唔、um、uh。就是、然后、那个需要手动勾选。
+2. 「缩短停顿」默认将超过 0.8 秒且不超过 5 秒的空白压到 0.3 秒，可改为 0.25 或 0.2 秒。更长或识别时间有冲突的空白请逐段试听并勾选。点击已缩短的停顿可单独还原。批量删语气词默认只选呃、额、嗯、um、uh，并保护独立应答和粤语否定词。就是、然后、那个需要手动勾选。
 3. 点击说话人姓名即可批量改名，导出的净稿和字幕会同步更新。「原音」与「剪辑版」可以随时对听，下方波形始终按原始时长显示。
 4. 未配置密钥时，点击「本地查找重录」即可标出文稿里的重复片段。检查琥珀色虚线标记，采纳后才会剪掉。为自己的素材生成播客章节需要 Gemini 密钥。章节按剪辑后的时间轴排列，继续剪辑或刷新之前请先复制或保存为 TXT。
 
@@ -211,7 +214,7 @@ Can you test a short timeline in your video editor, or share a case where a fill
 
 - 播客可导出含交叉淡化的 WAV、128 kbps MP3、净稿和带时间戳的章节。SRT、WebVTT 字幕均使用剪辑后的时间。
 - 直接导出的 MP4 采用最高 60 fps 的恒定帧率。需要在桌面软件里继续精剪时，可导出 FCPXML，Premiere 请另选 XML。请核对帧率，导入后按需重新链接原片。时间轴按恒定帧率、零起始时码处理，包含剪点。想保留相同的淡化效果，可将导出的 WAV 放在时间轴起点并静音原轨。变帧率、相机时码和不同剪辑软件版本都需要用短片复核。剪映专业版的时间轴直导尚未验证。
-- 草稿在当前浏览器的 IndexedDB 中保存原片、文稿与最多 100 步撤销记录。刷新会恢复最近保存的草稿。浏览器清理站点数据、空间不足或跨设备工作时，请保留原片和 `.wordcut.json`。JSON 含已删文字，不含媒体和密钥。常规项目用 v2，试剪用 v3，部分恢复过尾段的 MP3 项目用 v4。请用字剪 0.4.1 或更新版本恢复，仍支持导入 v1 至 v3 项目。
+- 草稿在当前浏览器的 IndexedDB 中保存原片、文稿与最多 100 步撤销记录。刷新会恢复最近保存的草稿。浏览器清理站点数据、空间不足或跨设备工作时，请保留原片和 `.wordcut.json`。JSON 含已删文字，不含媒体和密钥。常规项目用 v2，试剪用 v3，部分恢复过尾段的项目用 v4。请用字剪 0.4.2 或更新版本恢复，仍支持导入 v1 至 v3 项目。
 - 复制文稿仅包含保留词。保存失败时可取消切换、重试或导出当前修改的 JSON 备份。旧项目若少了 MP3 尾段，请参考 [0.4.1 恢复步骤](./docs/v0.4.1.md#旧版-mp3-项目恢复)。
 - 超过 0.4 秒的停顿可单独选择。保留词前最多保护 30 毫秒，剪口两侧各借最多 15 毫秒做等功率交叉淡化。末词距结尾超过 120 秒时，尾段会弹窗提示并锁定，请定位试听后单独补转写。
 - 大文件分段解码并流式计算 SHA-256。达到一小时的素材会用 24 kHz 单声道试听和导出音频，XML 仍引用原片。内存下载上限为 400 MB，较大的音视频请在支持直接写入磁盘的桌面 Chrome 独立标签页中导出。具体媒体格式支持取决于浏览器与编解码器。

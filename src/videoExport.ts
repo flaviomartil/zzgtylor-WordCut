@@ -5,6 +5,7 @@ import {
   WEBM,
   MATROSKA,
   BlobSource,
+  VideoSample,
   VideoSampleSink,
   Output,
   Mp4OutputFormat,
@@ -18,6 +19,7 @@ import {
   canEncodeVideo,
 } from 'mediabunny'
 import { createMixer } from './mix'
+import { hasPicture } from './videoSync'
 import { tr } from './i18n'
 import type { Plan } from './edl'
 import type { Track } from './project'
@@ -63,6 +65,43 @@ export function movieDownload() {
       size = Math.max(size, end)
     },
     blob: () => new Blob(parts, { type: 'video/mp4' }),
+  }
+}
+
+/** Never ask the decoder to repeat the last available (possibly deleted)
+ * frame into an audio-only region. A missing frame inside the picture range
+ * remains a decoding error. No full-length list of frame times is retained. */
+export async function* movieFrames(
+  sink: Pick<VideoSampleSink, 'samplesAtTimestamps'>,
+  clock: ReturnType<typeof videoClock>,
+  range: Track['picture'],
+  width: number,
+  height: number,
+) {
+  function* visibleTimes() {
+    for (const t of clock.timestamps()) if (hasPicture(t, range)) yield t
+  }
+  const decoded = sink.samplesAtTimestamps(visibleTimes())
+  let black: Uint8Array | undefined
+  try {
+    for (const t of clock.timestamps()) {
+      if (hasPicture(t, range)) {
+        const frame = await decoded.next()
+        if (!frame.value) throw unsupported()
+        yield frame.value
+      } else {
+        // Limited-range I420 black, with neutral chroma. Output sizes are even.
+        black ??= new Uint8Array(width * height * 1.5).fill(16).fill(128, width * height)
+        yield new VideoSample(black, {
+          format: 'I420',
+          codedWidth: width,
+          codedHeight: height,
+          timestamp: t,
+        })
+      }
+    }
+  } finally {
+    await decoded.return()
   }
 }
 
@@ -119,8 +158,7 @@ export async function encodeMp4(
       if (!(await canEncodeAudio('aac', audioOptions))) throw unsupported()
     }
     signal?.throwIfAborted()
-    const origin = Math.max(0, await video.getFirstTimestamp())
-    const clock = videoClock(plan, track.duration, settings, origin)
+    const clock = videoClock(plan, track.duration, settings, 0)
     const needsTransform =
       (await video.getRotation()) !== 0 ||
       (await video.getFlip()) ||
@@ -186,8 +224,7 @@ export async function encodeMp4(
     let frames = 0
     let lastUpdate = performance.now()
     const sink = new VideoSampleSink(video)
-    for await (const frame of sink.samplesAtTimestamps(clock.timestamps())) {
-      if (!frame) throw unsupported()
+    for await (const frame of movieFrames(sink, clock, track.picture, width, height)) {
       try {
         signal?.throwIfAborted()
         frame.setTimestamp(frames / fps)

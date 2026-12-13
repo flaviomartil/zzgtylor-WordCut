@@ -3,7 +3,14 @@ import { tr } from './i18n'
 import { digestBlob } from './mediaHash'
 import type { AudioSource } from './source'
 import { partialTokens, readPartial, type PartialTranscript } from './partial'
-import { correctMp3, extendMp3, isMp3, recoveredBoundary, unsafeRecovery } from './mp3Recovery'
+import {
+  correctDuration,
+  extendProtected,
+  isMp3,
+  recoveredBoundary,
+  scriptDuration,
+  unsafeRecovery,
+} from './mp3Recovery'
 
 export interface Track {
   title: string
@@ -16,6 +23,7 @@ export interface Track {
   demo: boolean
   file: File
   video?: { width: number; height: number; fps: number }
+  picture?: { start: number; end: number }
   audio?: { sampleRate: number; numberOfChannels: number }
   demoLang?: 'zh' | 'en'
   partial?: PartialTranscript
@@ -62,12 +70,18 @@ export async function fingerprint(
   return digestBlob(file, signal, progress)
 }
 
+export function validCorrection(text: unknown): text is string {
+  return (
+    typeof text === 'string' && !!text && text === text.trim() && text.length <= 120 && !/[\r\n]/.test(text)
+  )
+}
+
 export function projectData(track: Track, tokens: Token[]) {
   if (!track.hash)
     throw new Error(
       tr('原片校验尚未完成，暂时无法备份。', 'Wait for media verification before backing up.'),
     )
-  const protectedFrom = !track.partial && isMp3(track) ? recoveredBoundary(tokens) : undefined
+  const protectedFrom = !track.partial ? recoveredBoundary(tokens) : undefined
   return JSON.stringify(
     {
       format: 'wordcut-edl',
@@ -116,16 +130,17 @@ export function openDocument(
   // Validate the original edit list against the duration that created it.
   // Regenerating pauses at the new EOF first would shift the saved indices.
   const mp3 = isMp3(track)
-  const duration = mp3 && d.audio.duration !== undefined ? d.audio.duration : track.duration
-  if (!Number.isFinite(duration) || duration <= 0) throw invalid()
+  const duration = scriptDuration(
+    d.tokens.at(-1),
+    d.audio.duration === undefined ? track.duration : d.audio.duration,
+    track.duration,
+    mp3,
+  )
   const partial = readPartial(d.partial, duration)
   if ((d.version === 3) !== !!partial) throw invalid()
   const boundary = d.audio.protectedFrom
   if ((d.version === 4) !== (boundary !== undefined)) throw invalid()
-  if (
-    boundary !== undefined &&
-    (!mp3 || !Number.isFinite(boundary) || boundary <= 0 || boundary >= duration)
-  )
+  if (boundary !== undefined && (!Number.isFinite(boundary) || boundary <= 0 || boundary >= duration))
     throw invalid()
   const words = d.tokens.filter((t: Token) => t?.kind === 'word')
   if (partial && words.some((w: Word) => w.end > partial.seconds)) throw invalid()
@@ -133,7 +148,7 @@ export function openDocument(
   let tokens = partial
     ? partialTokens(words, duration, partial.seconds)
     : tokenize(words, boundary ?? duration)
-  if (boundary !== undefined) tokens = extendMp3(tokens, boundary, duration)
+  if (boundary !== undefined) tokens = extendProtected(tokens, boundary, duration, mp3)
   if (tokens.length !== d.tokens.length) throw invalid()
   tokens.forEach((t, i) => {
     const saved = d.tokens[i] as Token
@@ -148,6 +163,12 @@ export function openDocument(
     )
       throw invalid()
     // Recompute protection from the media length. Never trust a saved deletion on an untranscribed tail.
+    if (t.kind === 'pause' && saved.reviewBefore === true) t.reviewBefore = true
+    if (t.kind === 'word' && saved.originalText !== undefined) {
+      if (typeof saved.originalText !== 'string' || !saved.originalText.trim() || !validCorrection(t.text))
+        throw invalid()
+      t.originalText = saved.originalText
+    }
     if (t.protected) return
     t.deleted = saved.deleted
     if (d.version >= 2 && saved.keep !== undefined) {
@@ -162,8 +183,8 @@ export function openDocument(
     }
   })
   if (duration !== track.duration) {
-    if (partial && partial.seconds >= track.duration) throw unsafeRecovery()
-    tokens = correctMp3(initial(tokens), duration, track.duration).tokens
+    if (partial && partial.seconds >= track.duration) throw unsafeRecovery(mp3)
+    tokens = correctDuration(initial(tokens), duration, track.duration, mp3).tokens
   }
   return {
     tokens,

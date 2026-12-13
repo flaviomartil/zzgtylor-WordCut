@@ -63,6 +63,7 @@ function cues(tokens: Token[], plan: Plan) {
     if (
       !current ||
       speaker !== current.speaker ||
+      start < current.end ||
       start - current.end >= 500 ||
       end - current.start > 6000 ||
       columns + space.length + size > 70
@@ -72,7 +73,7 @@ function cues(tokens: Token[], plan: Plan) {
       out.push(current)
     } else {
       current.text += space + body
-      current.end = end
+      current.end = Math.max(current.end, end)
       columns += size + space.length
     }
     if (/[。！？!?…\.]["'”’」』）》)]*$/u.test(body) || (columns >= 30 && /[，、,;；:：]$/u.test(body)))
@@ -184,9 +185,24 @@ export function frameEdits(plan: Plan, duration: number, rate: Rate) {
 function describe(track: Track, plan: Plan, options: Options) {
   const rate = rateFor(options.fps ?? track.video?.fps ?? 30)
   const sound = track.audio ?? track.buffer
+  const edits = frameEdits(plan, track.duration, rate)
+  // These XML dialects only reference original footage. They don't include
+  // the black frames that MP4 can synthesize for audio-only sections.
+  if (track.picture) {
+    const fps = rate.numerator / rate.denominator
+    const first = Math.round(track.picture.start * fps)
+    const end = Math.round(track.picture.end * fps)
+    if (edits.segments.some((s) => s.source < first || s.source + s.length > end))
+      throw new Error(
+        tr(
+          '所选片段包含没有画面的音频，XML 无法补黑帧。请导出 MP4 或音频，或剪掉这些片段。',
+          'The edit includes audio without picture. XML cannot add black frames. Export MP4 or audio, or trim those sections.',
+        ),
+      )
+  }
   return {
     rate,
-    ...frameEdits(plan, track.duration, rate),
+    ...edits,
     video: !!track.video,
     width: track.video?.width ?? 1920,
     height: track.video?.height ?? 1080,

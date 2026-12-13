@@ -45,7 +45,7 @@ function Picture({
   useLayoutEffect(() => {
     if (status === 'ready') sync.current?.update(cue, p.playing, p.rate)
     else sync.current?.pause()
-  }, [status, cue.target, cue.clip, p.playing, p.rate])
+  }, [status, cue.target, cue.clip, cue.audioOnly, p.playing, p.rate])
 
   return (
     <>
@@ -57,12 +57,15 @@ function Picture({
         playsInline
         disablePictureInPicture
         disableRemotePlayback
-        hidden={status !== 'ready'}
+        hidden={status !== 'ready' || cue.audioOnly}
         onLoadedMetadata={(e) => setStatus(e.currentTarget.videoWidth ? 'ready' : 'error')}
         onError={() => setStatus('error')}
       />
-      {status === 'loading' && <LoaderCircle className="spin" size={19} aria-hidden />}
-      {status === 'error' && (
+      {cue.audioOnly && (
+        <span>{tr('此处仅有音频，导出 MP4 时补黑帧。', 'Audio only here. MP4 uses black frames.')}</span>
+      )}
+      {!cue.audioOnly && status === 'loading' && <LoaderCircle className="spin" size={19} aria-hidden />}
+      {!cue.audioOnly && status === 'error' && (
         <span role="status">
           <VideoOff size={20} />
           {tr(
@@ -82,7 +85,7 @@ export function VideoPreview({ track, plan, p, compact = false }: Props) {
   const action = hidden
     ? tr('显示画面预览', 'Show video preview')
     : tr('收起画面预览', 'Hide video preview')
-  const cue = previewCue(plan, p.source)
+  const cue = previewCue(plan, p.source, track.picture)
   return (
     <section
       className={'video-preview' + (hidden ? ' collapsed' : '') + (compact ? ' compact' : '')}

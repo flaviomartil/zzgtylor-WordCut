@@ -36,7 +36,7 @@ export function partialTokens(words: readonly Word[], duration: number, seconds:
     kind: 'pause',
     text: '',
     speaker: last.speaker,
-    start: last.end,
+    start: tokens.reduce((end, t) => Math.max(t.end, end), 0),
     end: duration,
     protected: true,
     deleted: false,
@@ -55,7 +55,8 @@ export function checkPartial(tokens: readonly Token[], duration: number, seconds
     last.end > seconds ||
     tail?.kind !== 'pause' ||
     !tail.protected ||
-    tail.start !== last.end ||
+    tail.start !== tokens.slice(0, -1).reduce((end, t) => Math.max(t.end, end), 0) ||
+    tail.start > seconds ||
     tail.end !== duration ||
     tail.deleted ||
     tail.keep !== undefined

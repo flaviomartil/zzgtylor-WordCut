@@ -164,31 +164,6 @@ test('a stale tab can back up its own changes without overwriting the winning re
   await expect(word(page, 2)).toHaveClass(/deleted/)
   await expect(word(page, 1)).not.toHaveClass(/deleted/)
 })
-test('Base runs locally with a progress indication, then reuses its on-device cache', async ({
-  page,
-}, info) => {
-  const requests: string[] = []
-  page.context().on('request', (r) => {
-    if (r.url().includes('/models/')) requests.push(r.url())
-  })
-  await page.goto('./')
-  await en(page).click()
-  await dialog(page).locator('input[type=file]').first().setInputFiles('public/voice/before.wav')
-  await page.getByLabel('Local model').selectOption('base')
-  await expect(dialog(page)).toContainText('101 MB')
-  await dialog(page).getByRole('checkbox').uncheck()
-  await page.screenshot({ path: info.outputPath('base.png') })
-  await button(page, 'Transcribe locally').click()
-  await expect(dialog(page).getByRole('status')).toContainText(/Whisper Base .*%/)
-  await expect(dialog(page)).toHaveCount(0, { timeout: 100000 })
-  await expect(page.locator('.words').first()).toContainText(/all|after|his|the/i)
-  await saved(page)
-  expect(requests.filter((r) => r.endsWith('onnx'))).toHaveLength(2)
-  expect(requests.every((r) => r.includes('whisper-base/'))).toBe(true)
-  await en(page).click()
-  await page.getByLabel('Local model').selectOption('base')
-  await expect(dialog(page)).toContainText('Cached')
-})
 
 test('cancelling a slow language sample prevents it from replacing a later edit', async ({ page }) => {
   await page.goto('./')
@@ -244,6 +219,7 @@ test('failing to load the optional Simplified Chinese dictionary keeps the recog
   await page.goto('./')
   await en(page).click()
   await dialog(page).locator('input[type=file]').first().setInputFiles('public/demo.mp3')
+  await page.getByLabel('Local model').selectOption('tiny')
   await page.getByLabel('Speech').selectOption('zh')
   await dialog(page).getByRole('checkbox').uncheck()
   await button(page, 'Try 60 s').click()

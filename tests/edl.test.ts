@@ -119,9 +119,9 @@ test('speaker rename is transactional and reversible even after merging two name
   assert.ok(transcript(a.tokens).startsWith('B'))
 })
 
-test('common linking words are opt-in', () => {
-  for (const t of ['呃', '额', '嗯', '唔', 'um', 'uh']) assert.ok(defaultFillers.includes(t))
-  for (const t of ['那个', '然后', '就是']) {
+test('common linking words and Cantonese negation are opt-in', () => {
+  for (const t of ['呃', '额', '嗯', 'um', 'uh']) assert.ok(defaultFillers.includes(t))
+  for (const t of ['那个', '然后', '就是', '唔']) {
     assert.ok(!defaultFillers.includes(t))
     assert.ok(fillerWords.includes(t))
   }

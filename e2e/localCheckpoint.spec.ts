@@ -7,6 +7,7 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 async function fullTranscription(page: Page) {
   await button(page, 'Import').click()
   const dialog = page.getByRole('dialog')
+  await page.getByLabel('Local model').selectOption('tiny')
   await dialog.locator('input[type=file]').first().setInputFiles('public/demo.mp3')
   await dialog.getByRole('checkbox', { name: 'Preview rough cut after transcription' }).uncheck()
   await button(page, 'Transcribe locally').click()

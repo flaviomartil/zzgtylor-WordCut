@@ -1,7 +1,7 @@
 import { TAIL_LIMIT, type History, type Patch, type Token } from './edl'
 import { tr, type Language } from './i18n'
-import { fingerprint, type Track } from './project'
-import { correctMp3, isMp3, unsafeRecovery } from './mp3Recovery'
+import { fingerprint, validCorrection, type Track } from './project'
+import { correctDuration, DECODER_DRIFT, isMp3, scriptDuration, unsafeRecovery } from './mp3Recovery'
 import { checkPartial, readPartial, type PartialTranscript } from './partial'
 
 export interface DraftProject {
@@ -26,6 +26,8 @@ export interface DraftSummary {
   demoLang?: Language
   partial?: PartialTranscript
   count: number
+  scriptEnd?: number
+  protectedFrom?: number
 }
 
 const STORES = ['drafts', 'media', 'scripts', 'edits']
@@ -130,11 +132,12 @@ async function transact<T>(
 }
 
 // Completing a preview or correcting an old duration can replace word geometry. Ordinary edits rewrite
-// just the mutable flags, speaker references and the undo/redo log.
+// just the mutable flags, speaker references, text corrections and the undo/redo log.
 function snapshot({ tokens, undo, redo }: History) {
   const deleted = new Uint8Array(tokens.length),
     speakers = new Uint32Array(tokens.length)
   const names = new Map<string, number>(),
+    corrections: [number, string][] = [],
     gaps: [number, number][] = []
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
@@ -142,8 +145,9 @@ function snapshot({ tokens, undo, redo }: History) {
     speakers[i] = names.get(t.speaker)!
     deleted[i] = Number(t.deleted)
     if (t.keep !== undefined) gaps.push([i, t.keep])
+    if (t.kind === 'word' && t.originalText !== undefined) corrections.push([i, t.text])
   }
-  return { deleted, speakers, names: [...names.keys()], gaps, undo, redo }
+  return { deleted, speakers, names: [...names.keys()], gaps, corrections, undo, redo }
 }
 type Snapshot = ReturnType<typeof snapshot>
 function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
@@ -154,10 +158,14 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
     state.deleted.length !== tokens.length ||
     state.speakers.length !== tokens.length ||
     !Array.isArray(state.names) ||
+    (state.corrections !== undefined && !Array.isArray(state.corrections)) ||
     !Array.isArray(state.gaps)
   )
     throw damaged()
   const partial = readPartial(meta.partial, meta.duration)
+  // A short interjection may lie entirely inside a longer protected word.
+  // Keep checking against the furthest active end, not just the last start.
+  let furthest: Token | undefined
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i],
       speaker = state.names[state.speakers[i]]
@@ -166,19 +174,35 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
       typeof speaker !== 'string' ||
       !Number.isFinite(t.start) ||
       !Number.isFinite(t.end) ||
-      t.start < (tokens[i - 1]?.end ?? 0) ||
+      t.start < (tokens[i - 1]?.start ?? 0) ||
+      (furthest &&
+        t.start < furthest.end &&
+        !(t.kind === 'word' && furthest.kind === 'word' && t.protected && furthest.protected)) ||
       t.end <= t.start ||
-      t.end > meta.duration + 0.05 ||
+      t.end > meta.duration + (i === tokens.length - 1 ? DECODER_DRIFT : 0) ||
       (t.kind !== 'pause' && t.kind !== 'word') ||
       typeof t.text !== 'string'
     )
       throw damaged()
     if (i === tokens.length - 1 && t.kind === 'pause' && (partial || t.end - t.start > TAIL_LIMIT + 1e-7))
       t.protected = true
+    if (!furthest || t.end > furthest.end) furthest = t
     t.speaker = speaker
     t.deleted = !t.protected && !!state.deleted[i]
   }
   if (partial) checkPartial(tokens, meta.duration, partial.seconds)
+  for (const [i, text] of state.corrections ?? []) {
+    const t = tokens[i]
+    if (
+      !Number.isInteger(i) ||
+      t?.kind !== 'word' ||
+      t.originalText !== undefined ||
+      !validCorrection(text)
+    )
+      throw damaged()
+    t.originalText = t.text
+    t.text = text
+  }
   for (const [i, keep] of state.gaps) {
     const t = tokens[i]
     if (t?.kind !== 'pause' || !Number.isFinite(keep) || keep <= 0 || keep >= t.end - t.start)
@@ -213,10 +237,19 @@ function unpack(tokens: Token[], state: Snapshot, meta: DraftSummary): History {
       p &&
       Array.isArray(p.indices) &&
       p.indices.every(
-        (i) => Number.isInteger(i) && tokens[i] && (p.type === 'rename' || !tokens[i].protected),
+        (i) =>
+          Number.isInteger(i) &&
+          tokens[i] &&
+          (p.type === 'rename' || p.type === 'correct' || !tokens[i].protected),
       ) &&
       (p.type === 'toggle' ||
         (p.type === 'rough' && validRough(p)) ||
+        (p.type === 'correct' &&
+          p.indices.length === 1 &&
+          tokens[p.indices[0]].kind === 'word' &&
+          typeof p.from === 'string' &&
+          !!p.from.trim() &&
+          validCorrection(p.to)) ||
         (p.type === 'rename' && typeof p.from === 'string' && typeof p.to === 'string') ||
         (p.type === 'shorten' &&
           Number.isFinite(p.keep) &&
@@ -249,21 +282,32 @@ export async function saveDraft(
     read(index.get(id), (old?: DraftSummary) => {
       const boundary = old?.partial?.seconds
       const completed = boundary !== undefined && !partial
-      const corrected = old && old.duration !== track.duration && isMp3(track)
       const tail = history.tokens.at(-1)!
+      if (old && !isMp3(track) && Math.abs(old.duration - track.duration) > DECODER_DRIFT)
+        throw new DraftError(unsafeRecovery(false).message)
+      const corrected = old && (old.duration !== track.duration || old.scriptEnd !== tail.end)
+      const removedGuard =
+        old?.protectedFrom !== undefined &&
+        old.count === history.tokens.length + 1 &&
+        !isMp3(track) &&
+        track.duration <= old.protectedFrom &&
+        old.duration - track.duration <= DECODER_DRIFT
       const appended =
         corrected &&
         history.tokens.length === old.count + 1 &&
         tail.kind === 'pause' &&
         tail.protected &&
-        tail.start === old.duration &&
+        (tail.start === old.duration ||
+          (old.scriptEnd === undefined &&
+            !isMp3(track) &&
+            Math.abs(tail.start - old.duration) <= DECODER_DRIFT)) &&
         tail.end === track.duration
       if (
         (old?.revision ?? 0) !== revision ||
         (old && old.hash !== hash) ||
         (old &&
           !completed &&
-          ((old.count !== history.tokens.length && !appended) ||
+          ((old.count !== history.tokens.length && !appended && !removedGuard) ||
             old.partial?.seconds !== partial?.seconds ||
             old.partial?.language !== partial?.language ||
             old.partial?.model !== partial?.model))
@@ -278,15 +322,18 @@ export async function saveDraft(
       }
       // A single word can replace the preview lock without changing the count.
       // Replace the script, edits and marker atomically, retaining the same Blob.
-      if (!old || completed || corrected || (partial && track.duration !== old.duration)) {
+      if (!old || completed || corrected) {
         store('scripts').put(
-          history.tokens.map(({ start, end, text, kind, protected: guard }) => ({
-            start,
-            end,
-            text,
-            kind,
-            ...(guard ? { protected: true } : {}),
-          })),
+          history.tokens.map(
+            ({ start, end, text, originalText, kind, protected: guard, reviewBefore }) => ({
+              start,
+              end,
+              text: originalText ?? text,
+              kind,
+              ...(guard ? { protected: true } : {}),
+              ...(kind === 'pause' && reviewBefore ? { reviewBefore: true } : {}),
+            }),
+          ),
           id,
         )
       }
@@ -307,6 +354,8 @@ export async function saveDraft(
         demoLang: track.demoLang,
         partial,
         count: history.tokens.length,
+        scriptEnd: tail.end,
+        protectedFrom: tail.kind === 'pause' && tail.protected ? tail.start : undefined,
       }
       store('edits').put(current, id)
       index.put(meta)
@@ -389,35 +438,44 @@ export async function loadDraft(
   try {
     signal?.throwIfAborted()
     if (track.hash !== row.hash) throw damaged()
-    if (track.duration !== row.duration && isMp3(track)) {
-      // A cached digest alone is not sufficient for a duration migration.
-      // Recheck the actual bytes once. Save new geometry only on the next
-      // explicit edit, under the same revision check as ordinary writes.
-      onStatus?.(tr('重新核对 MP3 原片…', 'Rechecking the MP3 source…'))
-      if ((await fingerprint(file, signal)) !== row.hash) throw damaged()
-      try {
-        if (row.partial && row.partial.seconds >= track.duration) throw unsafeRecovery()
-        history = correctMp3(history, row.duration, track.duration)
+    const mp3 = isMp3(track)
+    try {
+      const saved = scriptDuration(script.at(-1), row.duration, track.duration, mp3)
+      if (saved !== track.duration) {
+        // Recheck immutable bytes before migrating edits. Persist only on
+        // the next explicit change, under the ordinary revision check.
+        if (row.partial && row.partial.seconds >= track.duration) throw unsafeRecovery(mp3)
+        onStatus?.(tr('重新核对原片…', 'Rechecking the source media…'))
+        if ((await fingerprint(file, signal)) !== row.hash) throw damaged()
+        history = correctDuration(history, saved, track.duration, mp3)
         restored.set(history, row.revision)
-      } catch {
-        throw new DraftError(unsafeRecovery().message)
       }
-    } else if (Math.abs(track.duration - row.duration) > 0.1) throw damaged()
-    // Refuse a stale restore if another tab changed this draft during media decoding.
-    // On startup the latest draft is already first. Reading it must also
-    // work when another tab or a large import has exhausted the quota.
-    await transact<void>(touch ? 'readwrite' : 'readonly', ['drafts'], ({ store, read }, done) => {
-      const index = store('drafts')
-      read(index.get(id), (latest?: DraftSummary) => {
-        signal?.throwIfAborted()
-        if (latest?.revision !== row.revision) throw conflict()
-        if (touch) index.put({ ...latest, opened: Date.now() })
-        done()
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof DraftError) throw error
+      throw new DraftError(unsafeRecovery(mp3).message)
+    }
+    // Touching the recent list is optional. Even if storage is full, the
+    // read-only retry must still check for a concurrent save or deletion.
+    const verify = (update: boolean) =>
+      transact<void>(update ? 'readwrite' : 'readonly', ['drafts'], ({ store, read }, done) => {
+        const index = store('drafts')
+        read(index.get(id), (latest?: DraftSummary) => {
+          signal?.throwIfAborted()
+          if (latest?.revision !== row.revision) throw conflict()
+          if (update) index.put({ ...latest, opened: Date.now() })
+          done()
+        })
       })
-    })
+    try {
+      await verify(touch)
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!touch || error instanceof DraftError) throw error
+      await verify(false)
+    }
     signal?.throwIfAborted()
     const partial = readPartial(row.partial, track.duration)
-    if (partial) history.tokens.at(-1)!.end = track.duration
     return {
       track: { ...track, title: row.title, demoLang: row.demoLang, partial },
       history,

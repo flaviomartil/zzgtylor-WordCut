@@ -126,6 +126,7 @@ const Line = memo(function Line({
     const t = tokens[i]
     if (!show && t.deleted) continue
     const pause = t.kind === 'pause'
+    const overlap = t.protected && !pause
     const seconds = t.keep ? String(t.keep) : (t.end - t.start).toFixed(1)
     const selected = i >= start && i <= end
     const cls = [
@@ -148,25 +149,31 @@ const Line = memo(function Line({
         role="button"
         aria-pressed={selected}
         aria-label={
-          t.protected
-            ? tr('未转写尾段', 'Untranscribed tail')
-            : pause
-              ? tr('停顿 ' + seconds + ' 秒', seconds + ' second gap')
-              : undefined
+          overlap
+            ? tr('重叠发言，音频已锁定', 'Overlapping speech, audio locked') + ' · ' + t.text
+            : t.protected
+              ? tr('未转写尾段', 'Untranscribed tail')
+              : pause
+                ? tr('停顿 ' + seconds + ' 秒', seconds + ' second gap')
+                : undefined
         }
         title={
-          (t.protected
-            ? tr('未转写，已锁定 · ', 'Protected tail · ')
-            : pause
-              ? tr('原始停顿 · ', 'Source gap · ')
-              : '') +
+          (overlap
+            ? tr('重叠发言，共用音轨，已锁定 · ', 'Overlapping speech on one track · Audio locked · ')
+            : t.reviewBefore
+              ? tr('转写时间不确定，请试听 · ', 'Uncertain timing · Listen first · ')
+              : t.protected
+                ? tr('未转写，已锁定 · ', 'Protected tail · ')
+                : pause
+                  ? tr('原始停顿 · ', 'Source gap · ')
+                  : '') +
           fmt(t.start, true) +
           ' – ' +
           fmt(t.end, true) +
           (t.deleted ? tr(' · 已删除', ' · Cut') : '')
         }
       >
-        {t.protected ? (
+        {t.protected && pause ? (
           <>
             <LockKeyhole size={13} />
             {tr('未转写', 'Untranscribed')} {fmt(t.end - t.start)}
@@ -178,6 +185,7 @@ const Line = memo(function Line({
         ) : (
           <>
             {needsSpace(prev, t.text) ? ' ' : ''}
+            {overlap && <LockKeyhole size={12} aria-hidden="true" />}
             {t.text}
           </>
         )}
@@ -233,6 +241,7 @@ interface Props {
   locale: Language
   suggestions: Suggestion[]
   review: (s: Suggestion, a: 'apply' | 'dismiss' | 'jump') => void
+  correct: () => void
   rename: (s: string) => void
   jump: { idx: number } | null
   resetGap: (i: number) => void
@@ -258,6 +267,7 @@ export function Transcript({
   suggestions,
   review,
   rename,
+  correct,
   jump,
   resetGap,
   history,
@@ -651,6 +661,11 @@ export function Transcript({
               · {(tokens[b].end - tokens[a].start).toFixed(1)} {tr('秒', 's')}
             </span>
           </span>
+          {a === b && tokens[a].kind === 'word' && !tokens[a].deleted && (
+            <button onClick={correct}>
+              <Pencil size={14} /> {tr('校正文字', 'Correct word')}
+            </button>
+          )}
           {focusSuggestion ? (
             <>
               <span className="ng-reason">{focusSuggestion.reason}</span>
@@ -668,7 +683,11 @@ export function Transcript({
               </button>
             </>
           ) : onlyGuarded ? (
-            <span>{tr('未转写，已锁定', 'Protected')}</span>
+            <span>
+              {tokens[a].kind === 'word'
+                ? tr('重叠发言，音频已锁定', 'Overlapping speech · Audio locked')
+                : tr('未转写，已锁定', 'Protected')}
+            </span>
           ) : (
             <>
               {a === b && tokens[a].keep && !tokens[a].deleted && (
