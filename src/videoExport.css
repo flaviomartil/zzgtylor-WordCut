@@ -21,3 +21,74 @@
 .movie-settings .privacy {
   margin-top: 0;
 }
+
+.burn-options {
+  border: 0;
+  margin: 6px 0 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+.burn-options legend {
+  padding: 0;
+  color: var(--ink);
+  font-weight: 600;
+}
+.burn-options label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  cursor: pointer;
+}
+.burn-options input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--purple);
+  width: 16px;
+  height: 16px;
+}
+.caption-preview {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.caption-preview canvas {
+  width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+  background: #191925;
+  border-radius: 9px;
+}
+.caption-preview input[type='range'] {
+  padding: 0;
+  width: 100%;
+  accent-color: var(--purple);
+}
+.caption-controls {
+  display: grid;
+  gap: 7px;
+  font-size: 0.82rem;
+}
+.caption-controls select {
+  max-width: 60%;
+  min-width: 0;
+  margin-left: auto;
+}
+.export-panel:has(.caption-preview) .actions {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  box-shadow: 0 -6px 12px #fff;
+  padding-block: 10px;
+  margin-bottom: -10px;
+}
+@media (max-width: 550px) {
+  .burn-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .caption-preview canvas {
+    max-height: 130px;
+  }
+}

@@ -1,0 +1,337 @@
+import { TAIL_LIMIT, lastBefore, type Token, type Plan, type Span, type Arrangement } from './edl'
+import { mediaStart, validTrim } from './cutRanges'
+import { tr } from './i18n'
+import type { Track } from './project'
+import type { AudioSource } from './source'
+import { converter, PAD } from './resample'
+
+// Three clocks: immutable file time, document time (including deletions),
+// and edited time. Only spans cross from the document into the source files.
+const eps = 1e-7
+const invalid = () =>
+  new Error(tr('片段与原片不匹配，请核对工程和素材。', 'Invalid sequence or mismatched source media.'))
+function safeIndex(i: number, count: number) {
+  return Number.isInteger(i) && i >= 0 && i < count
+}
+export const fromTrack = (tokens: Token[], end: number, asset = 0): Arrangement => ({
+  tokens,
+  sequence: [{ asset, start: 0, end }],
+})
+export const sequenceLength = (sequence: Span[]) => sequence.reduce((s, t) => s + (t.end - t.start), 0)
+
+export function validateArrangement(doc: Arrangement, durations: number[]) {
+  if (
+    !Array.isArray(doc.sequence) ||
+    !doc.sequence.length ||
+    !Array.isArray(doc.tokens) ||
+    !doc.tokens.length
+  )
+    throw invalid()
+  for (const s of doc.sequence) {
+    if (
+      !s ||
+      !safeIndex(s.asset, durations.length) ||
+      !Number.isFinite(s.start) ||
+      !Number.isFinite(s.end) ||
+      s.start < 0 ||
+      s.end <= s.start ||
+      !Number.isFinite(durations[s.asset]) ||
+      s.end > durations[s.asset] + eps
+    )
+      throw invalid()
+  }
+  const duration = sequenceLength(doc.sequence)
+  if (!Number.isSafeInteger(Math.round(duration * 384000))) throw invalid()
+  // Only a true source EOF implies a long, untranscribed tail. After
+  // a cut a reviewed internal gap may legitimately end the document.
+  const originalEnds = timed(doc.sequence)
+    .filter((s) => Math.abs(s.end - durations[s.asset]) <= eps)
+    .map((s) => s.stop)
+  let last = 0,
+    furthest: Token | undefined
+  for (const t of doc.tokens) {
+    if (
+      !t ||
+      !Number.isFinite(t.start) ||
+      !Number.isFinite(t.end) ||
+      t.start < last ||
+      t.start - (furthest?.end ?? 0) > TAIL_LIMIT + eps ||
+      t.end <= t.start ||
+      t.end > duration + eps ||
+      (t.kind === 'pause' &&
+        !t.protected &&
+        t.end - t.start > TAIL_LIMIT + eps &&
+        Math.abs(originalEnds[lastBefore(originalEnds, (end) => end <= t.end + eps)] - t.end) <= eps) ||
+      typeof t.speaker !== 'string' ||
+      !t.speaker.trim() ||
+      typeof t.deleted !== 'boolean' ||
+      (t.kind !== 'word' && t.kind !== 'pause') ||
+      typeof t.text !== 'string' ||
+      (t.kind === 'word' ? !t.text.trim() : t.text !== '') ||
+      (t.keep !== undefined &&
+        (t.kind !== 'pause' || !Number.isFinite(t.keep) || t.keep <= 0 || t.keep >= t.end - t.start)) ||
+      (t.leadIn !== undefined &&
+        (!Number.isFinite(t.leadIn) || t.leadIn < 0 || t.start - t.leadIn < (furthest?.end ?? 0) - eps)) ||
+      (t.trim !== undefined && (t.protected || !validTrim(t.trim))) ||
+      (t.protected && (t.deleted || t.keep !== undefined)) ||
+      (t.originalText !== undefined &&
+        (t.kind !== 'word' || typeof t.originalText !== 'string' || !t.originalText.trim())) ||
+      (t.waveCut !== undefined &&
+        (t.waveCut !== true || t.protected || (t.kind !== 'pause' && !t.mediaOnly))) ||
+      [t.protected, t.reviewBefore, t.audible, t.breakBefore, t.mediaOnly].some(
+        (v) => v !== undefined && typeof v !== 'boolean',
+      ) ||
+      (furthest &&
+        t.start < furthest.end - eps &&
+        !(furthest.kind === 'word' && t.kind === 'word' && furthest.protected && t.protected))
+    )
+      throw invalid()
+    last = t.start
+    if (!furthest || t.end > furthest.end) furthest = t
+  }
+  if (duration - (furthest?.end ?? 0) > TAIL_LIMIT + eps) throw invalid()
+}
+
+type TimedSpan = Span & { offset: number; stop: number }
+function timed(sequence: Span[]) {
+  let pos = 0
+  return sequence.map((s) => {
+    const offset = pos
+    pos += s.end - s.start
+    return { ...s, offset, stop: pos }
+  })
+}
+
+export function mappedTime(sequence: Span[], at: number) {
+  const spans = timed(sequence)
+  const index = Math.max(
+    0,
+    lastBefore(spans, (p) => p.offset <= at),
+  )
+  const s = spans[index]
+  return { asset: s.asset, time: Math.min(s.end, s.start + Math.max(0, at - s.offset)), index }
+}
+
+/** Split only where an edit or the underlying file/time changes. */
+export function splitPlan(sequence: Span[], plan: Plan) {
+  const spans = timed(sequence)
+  const pieces: (Span & { offset: number })[] = []
+  for (const clip of plan.clips) {
+    let index = Math.max(
+      0,
+      lastBefore(spans, (s) => s.offset <= clip.start),
+    )
+    for (; index < spans.length; index++) {
+      const s = spans[index]
+      if (s.offset >= clip.end - eps) break
+      const a = Math.max(clip.start, s.offset),
+        b = Math.min(clip.end, s.stop)
+      if (b - a > eps)
+        pieces.push({
+          asset: s.asset,
+          start: s.start + (a - s.offset),
+          end: s.start + (b - s.offset),
+          offset: clip.offset + (a - clip.start),
+        })
+    }
+  }
+  return pieces
+}
+
+function boundary(doc: Arrangement, index: number) {
+  if (!safeIndex(index, doc.tokens.length + 1)) throw invalid()
+  if (index === 0) return 0
+  if (index === doc.tokens.length) return sequenceLength(doc.sequence)
+  const at = mediaStart(doc.tokens[index])
+  // A short nested reply is not an independent piece of the mixed track.
+  for (let n = index - 1; n >= 0; n--) {
+    const prev = doc.tokens[n]
+    if (prev.end > at + eps)
+      throw new Error(tr('不能从重叠发言中间拆开片段。', 'Cannot split overlapping voices.'))
+    if (!prev.protected) break
+  }
+  return at
+}
+export function rangeOf(doc: Arrangement, a: number, b: number) {
+  if (a > b || !safeIndex(a, doc.tokens.length) || !safeIndex(b, doc.tokens.length)) throw invalid()
+  return { start: boundary(doc, a), end: boundary(doc, b + 1) }
+}
+const shift = (t: Token, delta: number): Token =>
+  delta === 0 ? t : { ...t, start: Math.max(0, t.start + delta), end: t.end + delta }
+export function section(doc: Arrangement, from: number, to: number): Arrangement {
+  if (from === to) return { tokens: [], sequence: [] }
+  const { start, end } = rangeOf(doc, from, to - 1)
+  const pieces = splitPlan(doc.sequence, {
+    clips: [{ start, end, offset: 0 }],
+    total: end - start,
+    cuts: [],
+  })
+  return {
+    tokens: doc.tokens.slice(from, to).map((t) => shift(t, -start)),
+    sequence: pieces.map(({ asset, start, end }) => ({ asset, start, end })),
+  }
+}
+export function capture(doc: Arrangement, a: number, b: number) {
+  const selection = section(doc, a, b + 1)
+  if (!selection.tokens.some((t) => !t.deleted) || selection.tokens.some((t) => t.protected))
+    throw new Error(tr('请选中未锁定且保留的片段。', 'Select retained, unlocked media.'))
+  return selection
+}
+
+export function join(sections: Arrangement[], separate = true): Arrangement {
+  const tokens: Token[] = [],
+    sequence: Span[] = []
+  let offset = 0
+  for (const section of sections) {
+    if (!section.tokens.length) continue
+    const mark = separate && tokens.length > 0
+    section.tokens.forEach((t, i) => {
+      const next = shift(t, offset)
+      // The unlabelled 0–400 ms at the head belongs to this source. A
+      // copy, reorder or deletion of the previous block must leave it here.
+      if (!i && (mark || t.start > eps))
+        tokens.push({
+          ...next,
+          ...(mark ? { breakBefore: true } : {}),
+          ...(t.start > eps ? { leadIn: t.start } : {}),
+        })
+      else tokens.push(next)
+    })
+    for (const s of section.sequence) {
+      const prev = sequence.at(-1)
+      if (prev && prev.asset === s.asset && Math.abs(s.start - prev.end) < eps) prev.end = s.end
+      else sequence.push({ ...s })
+      offset += s.end - s.start
+    }
+  }
+  if (!tokens.length) throw new Error(tr('请至少保留一个片段。', 'Keep at least one section.'))
+  return { tokens, sequence }
+}
+
+export function removeSelection(doc: Arrangement, a: number, b: number) {
+  capture(doc, a, b)
+  return join([section(doc, 0, a), section(doc, b + 1, doc.tokens.length)], false)
+}
+export function place(doc: Arrangement, at: number, clip: Arrangement) {
+  boundary(doc, at)
+  return join([section(doc, 0, at), clip, section(doc, at, doc.tokens.length)])
+}
+export function relocate(doc: Arrangement, a: number, b: number, at: number) {
+  boundary(doc, at)
+  if (at >= a && at <= b + 1) return doc
+  const part = capture(doc, a, b)
+  const rest = removeSelection(doc, a, b)
+  return place(rest, at > b ? at - (b - a + 1) : at, part)
+}
+
+function audioView(sources: AudioSource[], sequence: Span[]): AudioSource {
+  const spans = timed(sequence)
+  const duration = spans.at(-1)!.stop
+  const active = Array.from(new Set(sequence.map((s) => sources[s.asset])))
+  const sampleRate = Math.max(...active.map((s) => s.sampleRate))
+  const numberOfChannels = Math.max(...active.map((s) => s.numberOfChannels))
+  const length = Math.round(duration * sampleRate)
+  const peaks = new Float32Array(Math.min(180000, Math.max(256, Math.ceil(duration * 100))))
+  const rates = new Map<number, ReturnType<typeof converter>>()
+  function refresh() {
+    let n = 0
+    for (let i = 0; i < peaks.length; i++) {
+      const time = ((i + 0.5) * duration) / peaks.length
+      while (n + 1 < spans.length && spans[n].stop <= time) n++
+      const s = spans[n],
+        source = sources[s.asset]
+      const index = Math.floor(((s.start + time - s.offset) / source.duration) * source.peaks.length)
+      peaks[i] = source.peaks[index] ?? 0
+    }
+  }
+  refresh()
+  return {
+    sampleRate,
+    numberOfChannels,
+    length,
+    duration,
+    peaks,
+    onPeaks(cb) {
+      const cleanup = active.map((source) =>
+        source.onPeaks?.(() => {
+          refresh()
+          cb()
+        }),
+      )
+      return () => cleanup.forEach((fn) => fn?.())
+    },
+    async read(from, to) {
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > length)
+        throw invalid()
+      const out = Array.from({ length: numberOfChannels }, () => new Float32Array(to - from))
+      let index = Math.max(
+        0,
+        lastBefore(spans, (s) => Math.round(s.offset * sampleRate) <= from),
+      )
+      for (; index < spans.length; index++) {
+        const span = spans[index],
+          source = sources[span.asset]
+        const start = Math.round(span.offset * sampleRate),
+          stop = Math.round(span.stop * sampleRate)
+        if (start >= to) break
+        const a = Math.max(start, from),
+          b = Math.min(stop, to)
+        if (b <= a) continue
+        const rate = source.sampleRate
+        const offset = Math.round(span.start * sampleRate) + a - start
+        const end = offset + b - a
+        const pad = rate === sampleRate ? 0 : PAD + 1
+        const first = Math.floor((offset * rate) / sampleRate) - pad,
+          last = Math.ceil((end * rate) / sampleRate) + pad
+        const lo = Math.max(first, Math.round(span.start * rate), 0)
+        const hi = Math.min(last, Math.round(span.end * rate), source.length)
+        if (hi <= lo) continue
+        const raw = await source.read(lo, hi)
+        if (raw.length !== source.numberOfChannels || raw.some((c) => c.length !== hi - lo)) throw invalid()
+        if (pad && !rates.has(rate)) rates.set(rate, converter(rate, sampleRate))
+        const planes = raw.map((plane) => {
+          if (!pad && lo === first && hi === last) return plane
+          const extended = new Float32Array(last - first)
+          extended.set(plane, lo - first)
+          extended.fill(plane[0], 0, lo - first)
+          extended.fill(plane[plane.length - 1], hi - first)
+          return pad ? rates.get(rate)!(extended, first, offset, end) : extended
+        })
+        for (let channel = 0; channel < out.length; channel++) {
+          const data = planes[planes.length === 1 ? 0 : channel]
+          if (!data) continue
+          const dest = out[channel]
+          dest.set(data, a - from)
+          // De-click hard joins in a non-linear sequence without changing
+          // duration, using only samples that actually belong to that slice.
+          const edge = Math.min(Math.floor((stop - start) / 2), Math.round(sampleRate * 0.002))
+          if (index > 0)
+            for (let i = a; i < Math.min(b, start + edge); i++) dest[i - from] *= (i - start) / edge
+          if (index + 1 < spans.length)
+            for (let i = Math.max(a, stop - edge); i < b; i++) dest[i - from] *= (stop - i - 1) / edge
+        }
+      }
+      return out
+    },
+  }
+}
+
+export function renderTrack(assets: Track[], sequence?: Span[]): Track {
+  const base = assets[0]
+  if (!sequence) return assets.length === 1 ? base : { ...base, assets }
+  const firstPicture = sequence.map((s) => assets[s.asset]).find((t) => t.video)
+  const buffer = audioView(
+    assets.map((t) => t.buffer),
+    sequence,
+  )
+  return {
+    ...base,
+    assets,
+    sequence,
+    buffer,
+    duration: buffer.duration,
+    video: firstPicture?.video,
+    picture: undefined,
+    partial: undefined,
+  }
+}

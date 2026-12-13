@@ -62,6 +62,8 @@ test('clipboard hides deleted text with cuts visible or hidden, including revers
     await word(page, i).click()
     await clipboard(page, 'unchanged')
     await expect(page.getByText('No retained words to copy')).toBeVisible()
+    if (i === 3) await expect(button(page, 'Paste after')).toBeEnabled()
+    else await expect(button(page, 'Paste after')).toBeDisabled()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('unchanged')
   }
   await page.getByRole('switch', { name: 'Show cuts' }).click()
@@ -95,7 +97,16 @@ for (const zh of [false, true])
         zh ? '甲　公开介绍。谢谢。\n\nB　Good morning.' : '甲: 公开介绍。谢谢。\n\nB: Good morning.',
       )
       await quota(page)
-      await button(page, zh ? '缩短 1 处停顿' : 'Shorten 1 gap').click()
+      // The synthetic timings omit actual speech at 3–4 s in this WAV.
+      // Exercise the same storage failure after explicitly reviewing the gap.
+      await expect(button(page, zh ? '缩短 0 处停顿' : 'Shorten 0 gaps')).toBeDisabled()
+      await button(page, zh ? '试听 1 处待确认停顿' : 'Review gaps with uncertain timing').click()
+      const gap = dialog(page).getByRole('checkbox')
+      await expect(gap).toHaveCount(1)
+      await expect(gap).not.toBeChecked()
+      await button(page, zh ? '试听此处 00:03.0' : 'Play here 00:03.0').click()
+      await gap.check()
+      await button(page, zh ? '全部应用' : 'Apply all').click()
       const warning = page.locator('.save-failed')
       await expect(warning).toBeVisible()
       await button(page, zh ? '草稿箱' : 'Drafts').click()
@@ -118,6 +129,7 @@ for (const zh of [false, true])
       const snapshot = JSON.parse(data.toString())
       expect(snapshot.tokens[1].deleted).toBe(true)
       expect(snapshot.tokens[3].keep).toBe(0.3)
+      expect(snapshot.tokens[3].audible).toBe(true)
       await expect(warning).toBeVisible()
       await page.evaluate(() => (window as unknown as { releaseQuota: () => void }).releaseQuota())
       await button(page, zh ? '重试保存' : 'Retry save').click()
@@ -228,4 +240,20 @@ test('failing to load the optional Simplified Chinese dictionary keeps the recog
   await expect(page.locator('.words').first()).toContainText(/\p{Script=Han}/u)
   await page.reload()
   await expect(button(page, 'Continue transcription')).toBeVisible()
+})
+
+test('a denied system clipboard leaves the media available in the project and explains the difference', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  await word(page, 0).click()
+  await page.keyboard.press('Control+c')
+  await expect(page.getByRole('status').filter({ hasText: /Clipboard permission denied/ })).toBeVisible({
+    timeout: 1500,
+  })
+  await expect(button(page, 'Paste after')).toBeEnabled()
+  await word(page, 2).click()
+  await page.keyboard.press('Control+v')
+  await expect(page.locator('.words .token:not(.silence)')).toHaveCount(6)
 })

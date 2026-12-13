@@ -108,8 +108,9 @@ function repeatedPhrases(tokens: readonly Token[]): Suggestion[] {
     keys.length = owners.length = 0
   }
   tokens.forEach((t, i) => {
-    if (t.speaker !== tokens[i - 1]?.speaker) scan()
-    if (t.deleted || t.protected || t.keep !== undefined || t.text.length > 128) return scan()
+    if (t.breakBefore || t.speaker !== tokens[i - 1]?.speaker) scan()
+    if (t.mediaOnly || t.deleted || t.protected || t.keep !== undefined || t.text.length > 128)
+      return scan()
     if (t.kind === 'pause') {
       if (t.end - t.start > 2) scan()
       return
@@ -136,6 +137,7 @@ export function localRetakes(tokens: readonly Token[]): Suggestion[] {
 function nearbyWord(tokens: readonly Token[], index: number, step: -1 | 1) {
   for (let i = index + step; i >= 0 && i < tokens.length; i += step) {
     const t = tokens[i]
+    if (t.mediaOnly || (step === 1 ? t.breakBefore : tokens[i + 1].breakBefore)) return
     if (!t.deleted && t.kind === 'word' && speech.test(t.text)) return t
   }
 }
@@ -146,6 +148,7 @@ export function selectedFiller(tokens: readonly Token[], i: number, enabled: Set
   const key = fillerKey(t)
   if (
     !enabled.has(key) ||
+    t.mediaOnly ||
     t.deleted ||
     t.protected ||
     t.kind !== 'word' ||
@@ -207,7 +210,8 @@ export function roughItems(
   const items: RoughItem[] = []
   const claimed = new Uint8Array(tokens.length)
   let remaining = tokens.reduce(
-    (n, t) => n + Number(t.kind === 'word' && !t.deleted && !t.protected && speech.test(t.text)),
+    (n, t) =>
+      n + Number(t.kind === 'word' && !t.deleted && !t.protected && !t.mediaOnly && speech.test(t.text)),
     0,
   )
   function add(kind: RoughItem['kind'], start: number, end: number, reason: string, reviewFirst = false) {
@@ -242,6 +246,8 @@ export function roughItems(
       range.some(
         (t, i) =>
           claimed[start + i] ||
+          t.mediaOnly ||
+          (i > 0 && t.breakBefore) ||
           t.deleted ||
           t.protected ||
           t.keep !== undefined ||

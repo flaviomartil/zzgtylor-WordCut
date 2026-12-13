@@ -22,10 +22,16 @@ test('resumes an interrupted local transcription after reloading and reimporting
   const dialog = page.getByRole('dialog')
   const status = dialog.getByRole('status')
   await fullTranscription(page)
-  await expect(status).toContainText(/Transcribing locally · (WASM|WebGPU) · [1-9]\d?%/, { timeout: 80000 })
+  // The timer runs from 0% now. Interrupt only after the first 20 s window
+  // has been saved and the next window is actually running on the CPU.
+  await expect(status).toContainText(
+    /Transcribing locally · CPU \(WASM\) · [1-9]\d?% · Part 2\/4 · \d+ s elapsed/,
+    { timeout: 80000 },
+  )
+  await expect(status).not.toContainText('Resume unavailable')
   await page.reload()
   await fullTranscription(page)
-  await expect(status).toContainText(/Resumed at (20|40|60) s/, { timeout: 60000 })
+  await expect(status).toContainText('Resumed at 20 s', { timeout: 60000 })
   await page.screenshot({ path: info.outputPath('checkpoint.png') })
   await expect(dialog).toHaveCount(0, { timeout: 90000 })
   await expect(page.locator('.draft-btn.saved')).toBeVisible()

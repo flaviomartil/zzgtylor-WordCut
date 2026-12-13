@@ -2,11 +2,48 @@ import { openCheckpoint } from './localCheckpoint'
 import { type LocalModel, modelStatus } from './localModel'
 import type { Word } from './edl'
 import { language, tr, type Language } from './i18n'
-import { alignedWords, mergeWindow, readMono, windows, type Chunk } from './localAsrAudio'
+import { decodingLoop, alignedWords, mergeWindow, readMono, windows, type Chunk } from './localAsrAudio'
 import type { AudioSource } from './source'
 
 export type LocalLanguage = 'auto' | Language
+export type DeviceChoice = 'cpu' | 'auto'
+export function preferredDevice(): DeviceChoice {
+  try {
+    return localStorage.getItem('wordcut:engine') === 'auto' ? 'auto' : 'cpu'
+  } catch {
+    return 'cpu'
+  }
+}
+export function rememberDevice(device: DeviceChoice) {
+  try {
+    localStorage.setItem('wordcut:engine', device)
+  } catch {
+    /* session only */
+  }
+}
+
+// A script change alone can be entirely legitimate. Retry only a decoder
+// loop or a fragmented output that changes script repeatedly inside words.
+function unreliable(chunks: Chunk[]) {
+  const text = chunks.map((c) => c.text).join(' ')
+  if (decodingLoop(text)) return true
+  const scripts = [
+    /\p{Script=Han}/u,
+    /\p{Script=Latin}/u,
+    /\p{Script=Arabic}/u,
+    /\p{Script=Hebrew}/u,
+    /\p{Script=Cyrillic}/u,
+    /\p{Script=Devanagari}/u,
+    /\p{Script=Hangul}/u,
+  ]
+  return (
+    text.length >= 24 &&
+    scripts.filter((s) => s.test(text)).length >= 4 &&
+    text.split(/\s+/u).filter((word) => scripts.filter((s) => s.test(word)).length >= 2).length >= 2
+  )
+}
 export type LocalAsrOptions = {
+  device?: DeviceChoice
   language?: LocalLanguage
   model?: LocalModel
   /** Only a verified hash may resume work. A preview can run while hashing. */
@@ -62,7 +99,7 @@ export async function transcribeLocal(source: AudioSource, options: LocalAsrOpti
     )
 
   let worker: Worker | undefined
-  let gpu = true
+  let gpu = options.device !== 'cpu'
   const model = options.model ?? 'tiny'
   const spoken = options.language ?? 'auto'
   let detectedLanguage: string | undefined
@@ -76,7 +113,7 @@ export async function transcribeLocal(source: AudioSource, options: LocalAsrOpti
       const fail = () => reject(localError(data.type === 'load'))
       const resetTimeout = () => {
         clearTimeout(timer)
-        timer = setTimeout(fail, gpu ? 120000 : 300000)
+        timer = setTimeout(fail, gpu ? (data.type === 'load' ? 60000 : 35000) : 300000)
       }
       signal?.throwIfAborted()
       signal?.addEventListener('abort', abort, { once: true })
@@ -137,13 +174,28 @@ export async function transcribeLocal(source: AudioSource, options: LocalAsrOpti
     // Estimate inference time from completed windows in this run only.
     // Model transfer and work restored from an earlier session are excluded.
     let started = 0
-    function progress(at: number) {
-      const device = gpu ? 'WebGPU' : 'WASM'
+    const pending = Array.from(windows(from, end))
+    let partNumber = 0
+    let measuredThrough = from
+    let estimatedFinish = 0
+    function progress(at: number, elapsed?: number) {
+      const device = gpu ? 'WebGPU' : 'CPU (WASM)'
+      const step =
+        elapsed === undefined
+          ? ''
+          : tr(
+              ' · 第 ' + partNumber + '/' + pending.length + ' 段 · 已用 ' + elapsed + ' 秒',
+              ' · Part ' + partNumber + '/' + pending.length + ' · ' + elapsed + ' s elapsed',
+            )
       const percent = Math.floor((100 * (at - startSeconds)) / (end - startSeconds))
-      const eta =
-        started && at > from
-          ? Math.ceil(((performance.now() - started) * (end - at)) / ((at - from) * 1000))
-          : 0
+      const now = performance.now()
+      // Estimate speed only from completed audio. A tick during inference
+      // counts down to that deadline, then hides a stale estimate.
+      if (at > measuredThrough) {
+        measuredThrough = at
+        estimatedFinish = now + ((now - started) * (end - at)) / (at - from)
+      }
+      const eta = Math.max(0, Math.ceil((estimatedFinish - now) / 1000))
       const remaining = !eta
         ? ''
         : eta >= 60
@@ -152,20 +204,41 @@ export async function transcribeLocal(source: AudioSource, options: LocalAsrOpti
       const warning = resumable && !canSave ? tr(' · 无法保存转写进度', ' · Resume unavailable') : ''
       onProgress?.(
         tr(`本地转写 · ${device} · ${percent}%`, `Transcribing locally · ${device} · ${percent}%`) +
+          step +
           remaining +
           resume +
           warning,
       )
     }
-    for (const window of windows(from, end)) {
+    for (const window of pending) {
+      partNumber++
       const pcm = await readMono(source, window, signal)
       for (;;) {
         signal?.throwIfAborted()
         try {
           if (!worker) await load()
           if (!started) started = performance.now()
-          progress(window.from)
-          const chunks = await request(worker!, { type: 'run', pcm, rate: source.sampleRate })
+          const tick = () => {
+            if (!signal?.aborted) progress(window.from, Math.floor((performance.now() - started) / 1000))
+          }
+          tick()
+          const previousLanguage = detectedLanguage
+          const clock = setInterval(tick, 1000)
+          let chunks: Chunk[]
+          try {
+            chunks = await request(worker!, { type: 'run', pcm, rate: source.sampleRate })
+          } finally {
+            clearInterval(clock)
+          }
+          if (unreliable(chunks)) {
+            detectedLanguage = previousLanguage
+            throw new Error(
+              tr(
+                '检测到异常转写，已停止。请指定录音语言或换用 Base 模型。',
+                'Unreliable transcription. Select the recording language or use Base and retry.',
+              ),
+            )
+          }
           const part = alignedWords(chunks, window, speaker)
           mergeWindow(words, part, window.from)
           if (
@@ -185,6 +258,7 @@ export async function transcribeLocal(source: AudioSource, options: LocalAsrOpti
           worker?.terminate()
           worker = undefined
           gpu = false
+          estimatedFinish = 0
           onProgress?.(
             tr('WebGPU 不可用，切换至本地 WASM…', 'WebGPU unavailable. Switching to local WASM…'),
           )

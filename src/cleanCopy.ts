@@ -8,12 +8,12 @@ export function selectedText(tokens: Token[], a: number, b: number) {
 export const noCopy = () => tr('没有可复制的保留文字', 'No retained words to copy')
 export const copied = () => tr('选区文字已复制', 'Selection copied')
 
-export async function copySelection(text: string, report: (s: string) => void) {
-  if (!text) return report(noCopy())
+export async function copySelection(text: string, report: (s: string, ok: boolean) => void) {
+  if (!text) return report(noCopy(), false)
   try {
     await navigator.clipboard.writeText(text)
-    report(copied())
+    report(copied(), true)
   } catch {
-    report(tr('浏览器未允许访问剪贴板', 'Clipboard permission denied'))
+    report(tr('浏览器未允许访问剪贴板', 'Clipboard permission denied'), false)
   }
 }

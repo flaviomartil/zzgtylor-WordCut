@@ -330,3 +330,96 @@ test('long active tails warrant a retry but silence and short gaps do not', () =
   assert.ok(activeTail(samples, [word, { text: 'padded', timestamp: [25, 25] }]))
   assert.equal(activeTail(samples, [word, { text: 'final', timestamp: [9, 10] }]), false)
 })
+
+test('CPU compatibility never probes a GPU, even on the first window', async (t) => {
+  const routes: boolean[] = []
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      routes.push(msg.tryGpu)
+      reply({ type: 'loading', device: msg.tryGpu ? 'webgpu' : 'wasm', bytes: 1 })
+      reply({ type: 'result', chunks: [] })
+    } else reply({ type: 'result', chunks: [{ text: 'Hello', timestamp: [0, 1] }] })
+  })
+  const words = await transcribeLocal(source(2), { device: 'cpu' })
+  assert.deepEqual(routes, [false])
+  assert.equal(words[0].text, 'Hello')
+})
+test('a corrupt GPU decoding retries on CPU without accepting its language or duplicating text', async (t) => {
+  let gpu = false
+  const state = simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      gpu = msg.tryGpu
+      if (!gpu) assert.equal(msg.detectedLanguage, undefined)
+      reply({ type: 'loading', device: gpu ? 'webgpu' : 'wasm', bytes: 1 })
+      reply({ type: 'result', chunks: [] })
+    } else
+      reply({
+        type: 'result',
+        detectedLanguage: gpu ? 'ru' : 'en',
+        chunks: [
+          {
+            text: gpu
+              ? 'ойained今天的 lazarưởng לkunnehuhوحarbeiten palabra那就 relacion A'
+              : 'WordCut 你好',
+            timestamp: [0, 2],
+          },
+        ],
+      })
+  })
+  const result = await transcribeLocal(source(3), { device: 'auto' })
+  assert.deepEqual(
+    result.map((w) => w.text),
+    ['WordCut 你好'],
+  )
+  assert.equal(state.closed, 2)
+})
+test('a persistent corrupt decode cannot silently become a usable transcript', async (t) => {
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') reply({ type: 'result', chunks: [] })
+    else reply({ type: 'result', chunks: [{ text: 'abc'.repeat(14), timestamp: [0, 1] }] })
+  })
+  await assert.rejects(transcribeLocal(source(2), { device: 'cpu' }), /异常|unreliable/i)
+})
+
+test('local recognition reports the running segment, real backend and time without inventing a percentage', async (t) => {
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      reply({ type: 'loading', device: 'wasm', bytes: 1 })
+      return reply({ type: 'result', chunks: [] })
+    }
+    reply({ type: 'result', chunks: [{ text: 'Hello', timestamp: [1, 2] }] })
+  })
+  const log: string[] = []
+  await transcribeLocal(source(44), { device: 'cpu', onProgress: (s) => log.push(s) })
+  assert.ok(
+    log.some((s) => s.includes('CPU') && s.includes('WASM') && s.includes('1/2') && s.includes('0%')),
+  )
+  assert.ok(log.some((s) => s.includes('2/2')))
+  assert.ok(log.at(-1)?.includes('100%'))
+})
+
+test('the local ETA counts down during each window and expires instead of growing while waiting', async (t) => {
+  let now = 1000
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let runs = 0
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') return reply({ type: 'result', chunks: [] })
+    runs++
+    if (runs === 1) now += 3000
+    else
+      for (let i = 0; i < 4; i++) {
+        now += 1000
+        t.mock.timers.tick(1000)
+      }
+    reply({ type: 'result', chunks: [{ text: 'Hello', timestamp: [3, 4] }] })
+  })
+  const log: string[] = []
+  await transcribeLocal(source(40), { device: 'cpu', onProgress: (s) => log.push(s) })
+  const second = log.filter((s) => s.includes('2/2'))
+  assert.deepEqual(
+    second.map((s) => Number(s.match(/(?:还需约 |~)(\d+)(?: 秒| s left)/)?.[1] ?? 0)),
+    [3, 2, 1, 0, 0],
+  )
+  assert.ok(second.every((s) => s.includes('50%')))
+})

@@ -187,3 +187,13 @@ test('long unlabelled gaps wait for review and shorter protected tails remain un
   const duration = tokens.at(-1)!.end
   assert.ok(Math.abs(buildPlan(proposed.tokens, duration).total - (duration - 4.7)) < 1e-6)
 })
+
+test('an untranscribed asset must never become a filler, discarded take or adjacent speech', () => {
+  const t = timed(['yes', 'um', 'actually', 'fine'])
+  t[1].mediaOnly = true
+  assert.equal(selectedFiller(t, 1, new Set(['um'])), false)
+  assert.deepEqual(roughItems(t, [{ start: 0, end: 2, reason: 'do not cross the clip' }]), [])
+  const x = timed(['hello everyone', 'hello everyone', 'go on'])
+  x[1].breakBefore = true
+  assert.deepEqual(localRetakes(x), [])
+})
