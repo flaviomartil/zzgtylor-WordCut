@@ -42,7 +42,7 @@ export function usePlayer(buffer: AudioSource, plan: Plan, notify: (s: string) =
   useEffect(() => {
     if (session.current) session.current.out.gain.value = volume
   }, [volume])
-  function play(from = source, speed = rate, next = plan) {
+  function play(from = source, speed = rate, next = plan, repeat = false) {
     halt()
     if (!next.total) {
       setPlaying(false)
@@ -64,6 +64,8 @@ export function usePlayer(buffer: AudioSource, plan: Plan, notify: (s: string) =
       )
       return
     }
+    // Only a bounded seam preview can use a single looping Web Audio node.
+    const looping = repeat && mix.length <= mix.sampleRate * 6 + 1
     const output = ctx.createGain()
     output.gain.value = volume
     output.connect(ctx.destination)
@@ -72,7 +74,7 @@ export function usePlayer(buffer: AudioSource, plan: Plan, notify: (s: string) =
     const queue: Block[] = []
     const sr = mix.sampleRate
     let cursor = Math.round(editedAt(next, from) * sr)
-    if (cursor >= mix.length) cursor = 0
+    if (cursor >= mix.length || looping) cursor = 0
     let scheduledUntil = 0,
       animation = 0,
       timer = 0
@@ -82,7 +84,10 @@ export function usePlayer(buffer: AudioSource, plan: Plan, notify: (s: string) =
     function current() {
       const now = ctx.currentTime
       for (const b of queue) {
-        if (now < b.until) return b.frame / sr + Math.max(0, now - b.when) * speed
+        if (now < b.until) {
+          const elapsed = Math.max(0, now - b.when) * speed
+          return looping ? elapsed % (mix.length / sr) : b.frame / sr + elapsed
+        }
       }
       return cursor / sr
     }
@@ -123,17 +128,20 @@ export function usePlayer(buffer: AudioSource, plan: Plan, notify: (s: string) =
       filling = true
       try {
         while (cursor < mix.length && scheduledUntil < ctx.currentTime + 5) {
-          const end = Math.min(mix.length, cursor + Math.ceil(sr * speed * (first ? 0.25 : 1)))
+          const end = looping
+            ? mix.length
+            : Math.min(mix.length, cursor + Math.ceil(sr * speed * (first ? 0.25 : 1)))
           const pcm = await mix.read(cursor, end, signal)
           if (signal.aborted) return
           const block = ctx.createBuffer(mix.numberOfChannels, end - cursor, sr)
           pcm.forEach((data, ch) => block.getChannelData(ch).set(data))
           const node = ctx.createBufferSource()
           node.buffer = block
+          node.loop = looping
           node.playbackRate.value = speed
           node.connect(output)
           const when = Math.max(ctx.currentTime + 0.01, scheduledUntil)
-          scheduledUntil = when + block.duration / speed
+          scheduledUntil = looping ? Infinity : when + block.duration / speed
           const item = { node, when, until: scheduledUntil, frame: cursor }
           queue.push(item)
           node.onended = () => {

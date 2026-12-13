@@ -18,6 +18,9 @@ import {
   canEncodeAudio,
   canEncodeVideo,
 } from 'mediabunny'
+import { paintCaption, activeCues, type BurnIn } from './captionStyle'
+import { sourceFrames } from './exports'
+import { movieDurationPatches } from './movieTiming'
 import { createMixer } from './mix'
 import { hasPicture } from './videoSync'
 import { tr } from './i18n'
@@ -115,6 +118,7 @@ export async function encodeMp4(
   signal?: AbortSignal,
   stream?: WritableStream<StreamTargetChunk>,
   resolution: Resolution = 1080,
+  burn?: BurnIn,
 ): Promise<Blob> {
   const writer = stream?.getWriter()
   const download = movieDownload()
@@ -140,16 +144,23 @@ export async function encodeMp4(
     const mix = createMixer(track.buffer, plan.clips)
     const numberOfChannels = Math.min(2, mix.numberOfChannels)
     const { sampleRate } = mix
-    input = new Input({
-      formats: [MP4, QTFF, WEBM, MATROSKA],
-      source: new BlobSource(track.file, { maxCacheSize: 8 * 1024 ** 2 }),
-    })
-    const video = await input.getPrimaryVideoTrack()
-    if (
-      !video ||
-      !(await video.canDecode()) ||
-      !(await canEncodeVideo('avc', { width, height, quality, frameRate: fps, latencyMode: 'quality' }))
-    )
+    let currentFile: File | undefined
+    async function openPicture(source: Track) {
+      signal?.throwIfAborted()
+      if (!input || source.file !== currentFile) {
+        input?.dispose()
+        currentFile = source.file
+        input = new Input({
+          formats: [MP4, QTFF, WEBM, MATROSKA],
+          source: new BlobSource(source.file, { maxCacheSize: 8 * 1024 ** 2 }),
+        })
+      }
+      const v = await input.getPrimaryVideoTrack()
+      if (!v || !(await v.canDecode())) throw unsupported()
+      return v
+    }
+    const video = track.sequence ? undefined : await openPicture(track)
+    if (!(await canEncodeVideo('avc', { width, height, quality, frameRate: fps, latencyMode: 'quality' })))
       throw unsupported()
     const audioOptions = { numberOfChannels, sampleRate, quality: audioQuality }
     if (!(await canEncodeAudio('aac', audioOptions))) {
@@ -158,12 +169,51 @@ export async function encodeMp4(
       if (!(await canEncodeAudio('aac', audioOptions))) throw unsupported()
     }
     signal?.throwIfAborted()
-    const clock = videoClock(plan, track.duration, settings, 0)
+    const clock = sourceFrames(track, plan, settings)
+    // Keep the direct frame path for ordinary exports. For a styled or
+    // multi-file render the common canvas handles rotation and letterboxing.
+    const canvas = burn || track.sequence ? document.createElement('canvas') : undefined
+    if (canvas) {
+      canvas.width = width
+      canvas.height = height
+    }
+    const context = canvas?.getContext('2d', { alpha: false })
+    if (canvas && !context) throw unsupported()
     const needsTransform =
-      (await video.getRotation()) !== 0 ||
-      (await video.getFlip()) ||
-      width !== (await video.getCodedWidth()) ||
-      height !== (await video.getCodedHeight())
+      !canvas &&
+      video &&
+      ((await video.getRotation()) !== 0 ||
+        (await video.getFlip()) ||
+        width !== (await video.getCodedWidth()) ||
+        height !== (await video.getCodedHeight()))
+    async function* readPictures() {
+      if (video) {
+        yield* movieFrames(
+          new VideoSampleSink(video),
+          videoClock(plan, track.duration, settings, 0),
+          track.picture,
+          width,
+          height,
+        )
+        return
+      }
+      for (const run of clock.runs) {
+        const asset = track.assets![run.asset]
+        if (!asset.video) {
+          for (let i = 0; i < run.length; i++) yield null
+          continue
+        }
+        const v = await openPicture(asset)
+        const segment = {
+          length: run.length,
+          *timestamps() {
+            for (let i = 0; i < run.length; i++)
+              yield Math.min((run.source + i + 0.5) / fps, Math.max(0, asset.duration - 0.000001))
+          },
+        }
+        yield* movieFrames(new VideoSampleSink(v), segment, asset.picture, width, height)
+      }
+    }
     const picture = new VideoSampleSource({
       codec: 'avc',
       quality,
@@ -176,22 +226,30 @@ export async function encodeMp4(
       quality: audioQuality,
       transform: numberOfChannels !== mix.numberOfChannels ? { numberOfChannels } : undefined,
     })
-    const target = new StreamTarget(
-      new WritableStream<StreamTargetChunk>({
-        async write(chunk) {
-          signal?.throwIfAborted()
-          try {
-            if (writer) await writer.write(chunk)
-            else download.write(chunk)
-          } catch (e) {
-            writeError = e
-            throw e
-          }
+    const write = async (chunk: StreamTargetChunk) => {
+      signal?.throwIfAborted()
+      try {
+        if (writer) await writer.write(chunk)
+        else download.write(chunk)
+      } catch (e) {
+        writeError = e
+        throw e
+      }
+    }
+    const target = new StreamTarget(new WritableStream<StreamTargetChunk>({ write }), {
+      chunked: true,
+      chunkSize: 1024 ** 2,
+    })
+    let timing: StreamTargetChunk[] = []
+    output = new Output({
+      format: new Mp4OutputFormat({
+        fastStart: false,
+        onMoov(data, position) {
+          timing = movieDurationPatches(data, position, mix.length / sampleRate)
         },
       }),
-      { chunked: true, chunkSize: 1024 ** 2 },
-    )
-    output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
+      target,
+    })
     output.addVideoTrack(picture, { frameRate: fps })
     output.addAudioTrack(sound)
     signal?.throwIfAborted()
@@ -223,15 +281,30 @@ export async function encodeMp4(
     }
     let frames = 0
     let lastUpdate = performance.now()
-    const sink = new VideoSampleSink(video)
-    for await (const frame of movieFrames(sink, clock, track.picture, width, height)) {
+    for await (const frame of readPictures()) {
+      let rendered: VideoSample | undefined
       try {
         signal?.throwIfAborted()
-        frame.setTimestamp(frames / fps)
-        frame.setDuration(1 / fps)
-        await picture.add(frame)
+        if (context && canvas) {
+          context.fillStyle = 'black'
+          context.fillRect(0, 0, width, height)
+          frame?.drawWithFit(context, { fit: 'contain' })
+          if (burn)
+            paintCaption(
+              context,
+              activeCues(burn.rows, ((frames + 0.5) * 1000) / fps, burn.style.names),
+              burn.style,
+            )
+          rendered = new VideoSample(canvas, { timestamp: frames / fps, duration: 1 / fps })
+          await picture.add(rendered)
+        } else if (frame) {
+          frame.setTimestamp(frames / fps)
+          frame.setDuration(1 / fps)
+          await picture.add(frame)
+        } else throw unsupported()
       } finally {
-        frame.close()
+        rendered?.close()
+        frame?.close()
       }
       frames++
       await addAudio(Math.ceil((frames * sampleRate) / fps))
@@ -246,6 +319,8 @@ export async function encodeMp4(
     await output.finalize()
     signal?.throwIfAborted()
     if (writeError) throw writeError
+    for (const patch of timing) await write(patch)
+    signal?.throwIfAborted()
     await writer?.close()
     onProgress?.(1)
     return download.blob()

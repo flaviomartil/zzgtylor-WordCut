@@ -42,3 +42,5 @@ export function videoClock(
   }
   return { length, timestamps }
 }
+
+export { sourceFrames } from './exports'

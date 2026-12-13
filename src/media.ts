@@ -1,3 +1,4 @@
+import { aacPresentationEnd } from './movieTiming'
 import { PAD, converter } from './resample'
 import type { Input, InputAudioTrack, InputVideoTrack, AudioSampleSink } from 'mediabunny'
 import { tr } from './i18n'
@@ -53,7 +54,7 @@ async function decodeSmall(
   file: File,
   sampleRate: number,
   signal?: AbortSignal,
-  movie?: { audioStart: number; audioEnd: number; duration: number },
+  movie?: { audioStart: number; audioEnd: number; packetEnd: number; duration: number },
 ): Promise<AudioSource> {
   signal?.throwIfAborted()
   const ctx = new OfflineAudioContext(1, 1, sampleRate)
@@ -65,19 +66,23 @@ async function decodeSmall(
   // when the decoded length matches the actual span of audio packets.
   const { numberOfChannels } = pcm
   const offset = movie ? Math.round(movie.audioStart * pcm.sampleRate) : 0
-  if (movie && Math.abs(offset + pcm.length - movie.audioEnd * pcm.sampleRate) > 1)
+  // Some native decoders apply edit lists. Others return full AAC packets.
+  // Accept only those two known endpoints, never a partial decode.
+  if (
+    movie &&
+    [movie.audioEnd, movie.packetEnd].every((end) => Math.abs(offset + pcm.length - end * pcm.sampleRate) > 1)
+  )
     throw new MediaError(
       tr(
         '浏览器无法按原始时间完整解码音轨。请使用新版 Chrome 或先把视频转为 MP4（H.264 和 AAC）。',
         'The browser cannot decode the complete audio track in sync. Use a recent Chrome or convert to MP4 (H.264 and AAC).',
       ),
     )
-  const length = movie
-    ? Math.max(offset + pcm.length, Math.round(movie.duration * pcm.sampleRate))
-    : pcm.length
+  const length = movie ? Math.round(movie.duration * pcm.sampleRate) : pcm.length
+  const valid = movie ? Math.round(movie.audioEnd * pcm.sampleRate) - offset : pcm.length
   const duration = length / pcm.sampleRate
   const peaks = peaksFor(duration)
-  const data = Array.from({ length: numberOfChannels }, (_, i) => pcm.getChannelData(i))
+  const data = Array.from({ length: numberOfChannels }, (_, i) => pcm.getChannelData(i).subarray(0, valid))
   for (const c of data) addPeaks(peaks, c, offset, length)
   return {
     sampleRate: pcm.sampleRate,
@@ -87,7 +92,7 @@ async function decodeSmall(
     peaks,
     async read(start, end) {
       checkRange(start, end, length)
-      if (!offset && length === pcm.length) return data.map((c) => c.slice(start, end))
+      if (!offset && length === data[0].length) return data.map((c) => c.slice(start, end))
       return data.map((c) => {
         const out = new Float32Array(end - start)
         const from = Math.max(offset, start)
@@ -110,6 +115,8 @@ function pagedSource(
   rate: number,
   channels: number,
   long: boolean,
+  audioSeconds: number,
+  ownsInput = true,
 ): AudioSource {
   const sampleRate = long ? 24000 : outputRate(rate)
   const numberOfChannels = long ? 1 : channels
@@ -146,7 +153,11 @@ function pagedSource(
           if (closed) throw new DOMException('Closed', 'AbortError')
           if (sample.sampleRate !== rate || sample.numberOfChannels !== channels) throw errorDecode()
           const base = Math.round((sample.timestamp - origin) * rate) - srcStart
-          const last = Math.min(sample.numberOfFrames, data[0].length - base)
+          const last = Math.min(
+            sample.numberOfFrames,
+            data[0].length - base,
+            Math.round(audioSeconds * rate) - srcStart - base,
+          )
           for (let f = Math.max(0, -base); f < last; f += temp.length) {
             const n = Math.min(temp.length, last - f)
             for (let c = 0; c < channels; c++) {
@@ -200,8 +211,9 @@ function pagedSource(
         try {
           if (closed || !listeners.size) return
           const first = Math.round((sample.timestamp - origin) * sample.sampleRate)
-          for (let f = 0; f < sample.numberOfFrames; f += plane.length) {
-            const n = Math.min(plane.length, sample.numberOfFrames - f)
+          const last = Math.min(sample.numberOfFrames, Math.round(audioSeconds * sample.sampleRate) - first)
+          for (let f = 0; f < last; f += plane.length) {
+            const n = Math.min(plane.length, last - f)
             for (let c = 0; c < sample.numberOfChannels; c++) {
               sample.copyTo(plane, { format: 'f32-planar', planeIndex: c, frameOffset: f, frameCount: n })
               addPeaks(peaks, plane.subarray(0, n), first + f, duration * sample.sampleRate)
@@ -245,8 +257,7 @@ function pagedSource(
         const pcm = await getPage(page)
         const n = Math.min(end - i, pcm[0].length - offset)
         if (n <= 0) throw errorDecode()
-        for (let c = 0; c < numberOfChannels; c++)
-          out[c].set(pcm[c].subarray(offset, offset + n), i - start)
+        for (let c = 0; c < numberOfChannels; c++) out[c].set(pcm[c].subarray(offset, offset + n), i - start)
         i += n
       }
       return out
@@ -261,7 +272,7 @@ function pagedSource(
       closed = true
       listeners.clear()
       pages.clear()
-      input.dispose()
+      if (ownsInput) input.dispose()
     },
   }
 }
@@ -344,12 +355,17 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progre
       : undefined
     const audioStart = Math.max(0, await audioTrack.getFirstTimestamp())
     const origin = picture ? 0 : audioStart
-    const mp3 = (await input.getFormat()) === m.MP3
-    const audioEnd = v
+    const format = await input.getFormat()
+    const mp3 = format === m.MP3
+    const packetEnd = v
       ? await audioTrack.computeDuration()
       : mp3
         ? await mp3End(input, audioTrack, file.size, signal, progress)
         : ((await audioTrack.getDurationFromMetadata()) ?? (await audioTrack.computeDuration()))
+    const audioEnd =
+      (format === m.MP4 || format === m.QTFF) && (await audioTrack.getCodec()) === 'aac'
+        ? await aacPresentationEnd(file, packetEnd, signal)
+        : packetEnd
     if (!(audioEnd > audioStart) || (picture && !(picture.end > picture.start))) throw errorLength()
     const duration = Math.max(audioEnd, picture?.end ?? 0) - origin
     if (!(Number.isFinite(duration) && duration > 0 && Number.isSafeInteger(Math.round(duration * 384000))))
@@ -373,7 +389,14 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progre
           file,
           outputRate(sampleRate),
           signal,
-          picture ? { audioStart, audioEnd, duration } : undefined,
+          picture || audioEnd < packetEnd
+            ? {
+                audioStart: audioStart - origin,
+                audioEnd: audioEnd - origin,
+                packetEnd: packetEnd - origin,
+                duration,
+              }
+            : undefined,
         )
         if (Math.abs(buffer.duration - duration) <= 0.05) return { buffer, audio, video, picture, mp3 }
       } catch (error) {
@@ -391,7 +414,32 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progre
       sampleRate,
       numberOfChannels,
       duration >= 3600,
+      audioEnd - origin,
     )
+    // The editor and render readers have independent page caches and sinks.
+    // Retain stereo and the native 44.1/48 kHz clock when the source supports it.
+    if (
+      duration >= 3600 &&
+      numberOfChannels <= 2 &&
+      (outputRate(sampleRate) !== buffer.sampleRate || numberOfChannels !== buffer.numberOfChannels)
+    ) {
+      buffer.original = {
+        sampleRate: outputRate(sampleRate),
+        numberOfChannels,
+        open: () =>
+          pagedSource(
+            input,
+            new m.AudioSampleSink(audioTrack),
+            origin,
+            buffer.duration,
+            sampleRate,
+            numberOfChannels,
+            false,
+            audioEnd - origin,
+            false,
+          ),
+      }
+    }
     // Validate the first page before committing a new project or uploading anything.
     await buffer.read(0, Math.min(buffer.length, 1))
     signal?.throwIfAborted()
@@ -556,8 +604,7 @@ export async function transcriptionAudio(
           async read(start, end) {
             const channels = await src.read(start, end)
             const mono = new Float32Array(end - start)
-            for (const c of channels)
-              for (let i = 0; i < mono.length; i++) mono[i] += c[i] / channels.length
+            for (const c of channels) for (let i = 0; i < mono.length; i++) mono[i] += c[i] / channels.length
             return [mono]
           },
         }

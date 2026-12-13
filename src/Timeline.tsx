@@ -13,6 +13,7 @@ import {
   Maximize,
   AudioLines,
   Scissors,
+  ScanLine,
 } from 'lucide-react'
 import { fmt, editedAt, type Plan } from './edl'
 import type { Player } from './player'
@@ -29,10 +30,11 @@ interface Props {
   edited: Plan
   original: boolean
   swap: () => void
+  waveCut?: () => void
   p: Player
   selection?: { start: number; end: number }
 }
-export function Timeline({ buffer, edited, original, swap, p, selection }: Props) {
+export function Timeline({ buffer, edited, original, swap, p, selection, waveCut }: Props) {
   const [zoom, setZoom] = useState(1)
   const [rateMenu, setRateMenu] = useState(false)
   const [mutedValue, setMutedValue] = useState(0.85)
@@ -245,6 +247,20 @@ export function Timeline({ buffer, edited, original, swap, p, selection }: Props
           </div>
         </div>
         <div className="transport-right">
+          <button
+            className="range-open"
+            disabled={!waveCut}
+            onClick={waveCut}
+            aria-label={tr('波形剪辑', 'Waveform cut')}
+            title={
+              waveCut
+                ? tr('选择没有对齐文字的声音，试听后剪掉', 'Select and preview unlabelled audio')
+                : tr('请先完成转写和原片校验', 'Finish transcription and verification first')
+            }
+          >
+            <ScanLine size={17} />
+            <span>{tr('波形剪辑', 'Waveform cut')}</span>
+          </button>
           <div
             className="mode"
             title={tr('对比原始音频和剪辑后的效果', 'Compare your edit with the original')}

@@ -1,3 +1,4 @@
+import { splitPlan } from './sequence'
 import { editedAt, lastBefore, type Clip, type Plan } from './edl'
 import type { Player } from './player'
 import type { Track } from './project'
@@ -79,4 +80,24 @@ export function followAudio(video: Video) {
     )
   }
   return { update, pause }
+}
+
+const cache = new WeakMap<Plan, { sequence: Track['sequence']; pieces: ReturnType<typeof splitPlan> }>()
+export function mappedCue(track: Track, plan: Plan, source: number) {
+  if (!track.sequence || !track.assets) {
+    const cue = previewCue(plan, source, track.picture)
+    return cue ? { ...cue, asset: 0 } : null
+  }
+  let value = cache.get(plan)
+  if (!value || value.sequence !== track.sequence) {
+    value = { sequence: track.sequence, pieces: splitPlan(track.sequence, plan) }
+    cache.set(plan, value)
+  }
+  const time = editedAt(plan, source)
+  const clip = value.pieces[lastBefore(value.pieces, (p) => p.offset <= time + 1e-8)]
+  if (!clip) return null
+  const t = track.assets[clip.asset]
+  const position = clip.start + Math.max(0, time - clip.offset)
+  const target = position >= clip.end ? Math.max(clip.start, clip.end - 0.001) : position
+  return { clip, target, asset: clip.asset, audioOnly: !t.video || !hasPicture(target, t.picture) }
 }

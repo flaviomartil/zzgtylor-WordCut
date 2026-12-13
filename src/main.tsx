@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState, useRef } from 'react'
+import { useLayoutEffect, useEffect, useMemo, useReducer, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   KeyRound,
@@ -13,6 +13,17 @@ import {
   LockKeyhole,
   Globe2,
 } from 'lucide-react'
+import { HighlightsDialog } from './HighlightsDialog'
+import { SpeakerDialog } from './SpeakerDialog'
+import { TermsDialog } from './TermsDialog'
+import { WaveDialog } from './WaveDialog'
+import { TrimDialog } from './TrimDialog'
+import { RepairDialog } from './RepairDialog'
+import { ArrangeDialog } from './ArrangeDialog'
+import { AppendDialog } from './AppendDialog'
+import { EditBar, type ClipOperation } from './EditBar'
+import { capture, fromTrack, place, removeSelection, renderTrack, validateArrangement } from './sequence'
+import { type Arrangement } from './edl'
 import { Transcript, bounds, span, type Sel } from './Transcript'
 import { selectedText, copySelection, copied, noCopy } from './cleanCopy'
 import { VideoPreview } from './VideoPreview'
@@ -39,6 +50,7 @@ import './style.css'
 import './v2.css'
 import './rough.css'
 import './onDevice.css'
+import './studio.css'
 import { tr, language, setLanguage, type Language } from './i18n'
 import { ExportDialog } from './ExportDialog'
 import { Modal } from './Modal'
@@ -62,14 +74,28 @@ function Logo() {
 function Editor({
   project,
   load,
+  retain,
   notice,
 }: {
   project: Project
+  retain: (assets: Track[]) => void
   load: (p: Project, s?: string) => void
   notice: string
 }) {
-  const [track, setTrack] = useState(project.track)
+  const [base, setTrack] = useState(project.track)
+  const [extras, setExtras] = useState<Track[]>(project.extras ?? [])
+  const [clipboard, setClipboard] = useState<Arrangement | null>(null)
   const [history, dispatch] = useReducer(edit, project, (p) => p.history ?? initial(p.tokens))
+  const assets = useMemo(() => [base, ...extras], [base, extras])
+  const track = useMemo(() => renderTrack(assets, history.sequence), [assets, history.sequence])
+  const doc = useMemo<Arrangement>(
+    () =>
+      history.sequence
+        ? { tokens: history.tokens, sequence: history.sequence }
+        : fromTrack(history.tokens, base.duration),
+    [history.tokens, history.sequence, base.duration],
+  )
+  const locked = !!base.pendingHash || !!base.partial
   const [locale, setLocale] = useState(language)
   const [speaker, setSpeaker] = useState('')
   const [suggestions, setSuggestions] = useState<Suggestion[]>([])
@@ -286,7 +312,11 @@ function Editor({
     if (action === 'dismiss') setSel(null)
     if (action === 'apply') {
       const range = span(s.start, s.end)
-      if (range.some((i) => !tokens[i] || tokens[i].protected || needsGapReview(tokens[i]))) {
+      if (
+        range.some(
+          (i) => !tokens[i] || tokens[i].protected || tokens[i].mediaOnly || needsGapReview(tokens[i]),
+        )
+      ) {
         setSuggestions([])
         notify(
           tr('建议涉及待复核的停顿，已保留原音。', 'Suggestion spans a gap that needs review. Audio kept.'),
@@ -331,8 +361,74 @@ function Editor({
   const apply = () => {
     if (sel) change(span(a, b).filter((i) => show || !tokens[i].deleted))
   }
+  const jumpAfter = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    if (jumpAfter.current === null) return
+    const idx = Math.max(0, Math.min(tokens.length - 1, jumpAfter.current))
+    jumpAfter.current = null
+    p.seek(tokens[idx].start)
+    setJump({ idx })
+  }, [tokens])
+  function compose(next: Arrangement, add: Track[] = [], at = 0) {
+    if (locked)
+      throw new Error(tr('请先完成转写和原片校验。', 'Finish transcription and verification first.'))
+    const library = [...assets, ...add]
+    validateArrangement(
+      next,
+      library.map((t) => t.duration),
+    )
+    if (add.length) {
+      setExtras([...extras, ...add])
+      retain(library)
+    }
+    p.pause()
+    setDirty(true)
+    setOriginal(false)
+    setHighlights(null)
+    setSuggestions([])
+    setSel(null)
+    jumpAfter.current = at
+    dispatch({ type: 'compose', document: next })
+    close()
+    notify(tr('已更新剪辑，可撤销', 'Edit applied. Undo at any time.'))
+  }
+  function operate(op: ClipOperation) {
+    try {
+      if (locked) {
+        if (op === 'copy' || op === 'cut') setClipboard(null)
+        if (sel && op === 'copy') void copySelection(selectedText(tokens, a, b), notify)
+        else notify(tr('请先完成转写和原片校验。', 'Finish transcription and verification first.'))
+        return
+      }
+      if (op === 'copy' || op === 'cut') {
+        if (!sel) return
+        const part = capture(doc, a, b)
+        const next = op === 'cut' ? removeSelection(doc, a, b) : undefined
+        setClipboard(part)
+        const text = selectedText(tokens, a, b)
+        if (next) compose(next, [], a)
+        const result =
+          op === 'cut'
+            ? tr('片段已剪切，选中目标位置后粘贴', 'Clip cut. Select a destination to paste.')
+            : tr('已复制片段，可在当前项目粘贴', 'Clip copied. Paste it in this project.')
+        notify(text || op === 'cut' ? result : noCopy() + ' · ' + result)
+        if (text)
+          void copySelection(text, (msg, ok) => {
+            if (!ok) notify(msg + ' · ' + result)
+          })
+      } else if (clipboard) {
+        const at = sel ? (op === 'after' ? b + 1 : a) : op === 'after' ? tokens.length : current
+        compose(place(doc, at, clipboard), [], at)
+      }
+    } catch (err) {
+      if (op === 'copy' || op === 'cut') setClipboard(null)
+      if (op === 'copy' && sel) void copySelection(selectedText(tokens, a, b), notify)
+      else notify(err instanceof Error ? err.message : tr('片段不可用。', 'Clip unavailable.'))
+    }
+  }
   function travel(type: 'undo' | 'redo') {
     if (!history[type].length) return
+    if (history[type].at(-1)?.type === 'splice') jumpAfter.current = 0
     p.pause()
     setHighlights(null)
     setSel(null)
@@ -352,7 +448,13 @@ function Editor({
         setToast('')
         return
       }
-      if (el instanceof HTMLInputElement && el.type !== 'range') return
+      if (
+        (el instanceof HTMLInputElement && el.type !== 'range') ||
+        el instanceof HTMLSelectElement ||
+        el instanceof HTMLTextAreaElement ||
+        el.isContentEditable
+      )
+        return
       const mod = e.ctrlKey || e.metaKey
       const k = e.key.toLowerCase()
       if (mod && k === 's') {
@@ -367,10 +469,15 @@ function Editor({
       } else if (mod && k === 'a') {
         e.preventDefault()
         setSel({ anchor: 0, edge: tokens.length - 1 })
-      } else if (mod && k === 'c' && sel) {
+      } else if (mod && (k === 'c' || k === 'x') && sel) {
         e.preventDefault()
-        void copySelection(selectedText(tokens, a, b), notify)
+        if (!e.repeat) operate(k === 'c' ? 'copy' : 'cut')
+      } else if (mod && k === 'v' && clipboard) {
+        e.preventDefault()
+        if (!e.repeat) operate(e.shiftKey ? 'after' : 'paste')
       } else if (e.code === 'Space' && !mod) {
+        // Preserve native Space activation when a control has keyboard focus.
+        if (el instanceof HTMLButtonElement && el.matches(':focus-visible')) return
         e.preventDefault()
         if (!e.repeat) {
           setSel(null)
@@ -400,8 +507,22 @@ function Editor({
       if (modal || !sel || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
         return
       e.preventDefault()
+      let clip: Arrangement | null = null
+      if (!locked) {
+        try {
+          clip = capture(doc, a, b)
+        } catch {
+          /* protected speech can still copy as text */
+        }
+      }
+      setClipboard(clip)
       const s = selectedText(tokens, a, b)
-      if (!s) return notify(noCopy())
+      if (!s)
+        return notify(
+          clip
+            ? noCopy() + ' · ' + tr('片段可以在本工程中粘贴', 'Clip available to paste in this project.')
+            : noCopy(),
+        )
       if (e.clipboardData) {
         e.clipboardData.setData('text/plain', s)
         notify(copied())
@@ -539,9 +660,7 @@ function Editor({
           <CircleAlert size={16} />
           {drafts.error}
           <button onClick={retrySave}>{tr('重试保存', 'Retry save')}</button>
-          {!track.pendingHash && (
-            <button onClick={openBackup}>{tr('导出 JSON 备份', 'Back up JSON')}</button>
-          )}
+          {!track.pendingHash && <button onClick={openBackup}>{tr('导出 JSON 备份', 'Back up JSON')}</button>}
         </div>
       )}
       {track.partial ? (
@@ -589,6 +708,17 @@ function Editor({
         {track.video && <VideoPreview track={track} p={p} plan={original ? uncut : edited} />}
         <Transcript
           locale={locale}
+          editBar={
+            <EditBar
+              open={open}
+              operate={operate}
+              selected={!!sel}
+              hasCuts={edited.cuts.length > 0}
+              clipboard={!!clipboard}
+              locked={locked}
+            />
+          }
+          repair={locked ? undefined : () => open('repair')}
           correct={() => open('correct')}
           rename={(name) => {
             setSpeaker(name)
@@ -608,6 +738,8 @@ function Editor({
           openHelp={() => open('help')}
         />
         <Tools
+          toolsLocked={locked}
+          studio={open}
           rough={startRough}
           localRetakes={!hasKey && !preset}
           shorten={shorten}
@@ -628,6 +760,7 @@ function Editor({
         />
       </div>
       <Timeline
+        waveCut={locked ? undefined : () => open('wave')}
         buffer={track.buffer}
         p={preview}
         edited={edited}
@@ -672,7 +805,7 @@ function Editor({
           track={track}
           close={close}
           finish={(next, notice) => {
-            setTrack({ ...track, partial: undefined })
+            setTrack((current) => ({ ...current, partial: undefined }))
             dispatch({ type: 'complete', history: next })
             setDirty(true)
             setSel(null)
@@ -742,6 +875,69 @@ function Editor({
             close()
             notify(tr(`已应用 ${count} 处粗剪，可一次撤销`, `Applied ${count} changes. Undo in one step.`))
           }}
+        />
+      )}
+      {modal === 'highlights' && (
+        <HighlightsDialog
+          doc={doc}
+          track={track}
+          assets={assets}
+          plan={edited}
+          close={close}
+          apply={compose}
+          select={(clip) => {
+            close()
+            p.pause()
+            p.seek(tokens[clip.first].start)
+            setJump({ idx: clip.first })
+            setSel({ anchor: clip.first, edge: clip.last })
+          }}
+          done={() => {
+            close()
+            notify(tr('已单独导出片段，原工程不变', 'Highlights exported. Your edit is unchanged.'))
+          }}
+        />
+      )}
+      {modal === 'voices' && <SpeakerDialog doc={doc} buffer={track.buffer} close={close} apply={compose} />}
+      {modal === 'terms' && (
+        <TermsDialog doc={doc} close={close} apply={(d, index) => compose(d, [], index)} />
+      )}
+      {modal === 'wave' && (
+        <WaveDialog
+          doc={doc}
+          buffer={track.buffer}
+          at={sel ? tokens[a].start : p.source}
+          close={close}
+          apply={(d, i) => compose(d, [], i)}
+        />
+      )}
+      {modal === 'trim' && edited.cuts.length > 0 && (
+        <TrimDialog
+          doc={doc}
+          buffer={track.buffer}
+          at={sel ? tokens[a].start : p.source}
+          close={close}
+          apply={(d, i) => compose(d, [], i)}
+        />
+      )}
+      {modal === 'repair' && sel && (
+        <RepairDialog
+          doc={doc}
+          a={a}
+          b={b}
+          buffer={track.buffer}
+          close={close}
+          apply={(d) => compose(d, [], a)}
+        />
+      )}
+      {modal === 'arrange' && <ArrangeDialog doc={doc} close={close} apply={compose} />}
+      {modal === 'append' && (
+        <AppendDialog
+          doc={doc}
+          close={close}
+          count={assets.length}
+          files={files}
+          apply={(d, newSources) => compose(d, newSources, tokens.length)}
         />
       )}
       {modal === 'guard' && switchTo && (
@@ -826,7 +1022,7 @@ function Editor({
           name={track.title}
           close={close}
           save={(title) => {
-            setTrack({ ...track, title })
+            setTrack((current) => ({ ...current, title }))
             setDirty(true)
             close()
           }}
@@ -854,14 +1050,16 @@ function Editor({
   )
 }
 function App() {
-  const latest = useRef<Track | undefined>(undefined)
+  const latest = useRef<Track[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [error, setError] = useState(false)
   const [version, setVersion] = useState(0)
   const [notice, setNotice] = useState('')
   function load(project: Project, toast = '') {
-    if (latest.current && latest.current.buffer !== project.track.buffer) latest.current.buffer.dispose?.()
-    latest.current = project.track
+    const incoming = [project.track, ...(project.extras ?? [])]
+    const keep = new Set(incoming.map((t) => t.buffer))
+    for (const src of new Set(latest.current.map((t) => t.buffer))) if (!keep.has(src)) src.dispose?.()
+    latest.current = incoming
     setVersion((v) => v + 1)
     setNotice(toast)
     setProject(project)
@@ -905,6 +1103,16 @@ function App() {
         )}
       </div>
     )
-  return <Editor key={version} project={project} load={load} notice={notice} />
+  return (
+    <Editor
+      key={version}
+      project={project}
+      load={load}
+      retain={(assets) => {
+        latest.current = assets
+      }}
+      notice={notice}
+    />
+  )
 }
 createRoot(document.getElementById('root')!).render(<App />)

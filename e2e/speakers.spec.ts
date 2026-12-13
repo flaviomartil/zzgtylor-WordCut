@@ -1,0 +1,52 @@
+import { test, expect } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { button, jsonFile } from './studioHelpers'
+test('two local synthetic voices are separated without using the existing labels or a remote API, then corrected by hand', async ({
+  page,
+}, info) => {
+  const outside: string[] = []
+  page.on('request', (r) => {
+    if (
+      r.method() !== 'GET' ||
+      (r.url().startsWith('http') && !r.url().startsWith('http://127.0.0.1:4198/'))
+    )
+      outside.push(r.url())
+  })
+  const original = JSON.parse(await readFile('src/demo.json', 'utf8')) as {
+    text: string
+    speaker: string
+    start: number
+    end: number
+  }[]
+  await page.goto('./')
+  await button(page, 'Import').click()
+  const d = page.getByRole('dialog'),
+    files = d.locator('input[type=file]')
+  await files.first().setInputFiles('public/demo.mp3')
+  await button(page, 'Project / JSON').click()
+  await files.last().setInputFiles(jsonFile(original.map((t) => ({ ...t, speaker: 'Unlabelled' }))))
+  await button(page, 'Open project').click()
+  await expect(d).toHaveCount(0)
+  await expect(button(page, 'Speakers')).toBeEnabled({ timeout: 2000 })
+  await button(page, 'Speakers').click()
+  await button(page, 'Detect speakers').click()
+  await expect(d.locator('.speaker-fields input')).toHaveCount(2, { timeout: 12000 })
+  await d.locator('.speaker-fields input').nth(0).fill('Host')
+  await d.locator('.speaker-fields input').nth(1).fill('Guest')
+  const turns = d.locator('.passage-list > li')
+  expect(await turns.count()).toBeGreaterThan(5)
+  await turns.first().getByRole('button').click()
+  await expect(turns.first().getByRole('button')).toHaveAttribute('aria-pressed', 'true')
+  await turns.first().getByRole('button').click()
+  await page.screenshot({ path: info.outputPath('speakers.png') })
+  await turns.first().locator('select').selectOption('1')
+  await button(page, 'Apply speakers').click()
+  await expect(d).toHaveCount(0)
+  await expect(page.locator('.rename-speaker').first()).toContainText('Guest')
+  await expect(page.locator('.draft-btn.saved')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.rename-speaker').first()).toContainText('Guest')
+  await button(page, 'Undo').click()
+  await expect(page.locator('.rename-speaker').first()).toContainText('Unlabelled')
+  expect(outside).toEqual([])
+})

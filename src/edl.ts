@@ -1,4 +1,5 @@
 import { tr } from './i18n'
+import { cutDetails, needsGapReview, type Trim } from './cutRanges'
 
 export interface Word {
   /** Source alignment was uncertain in the gap immediately before this word. */
@@ -13,6 +14,17 @@ export interface Token extends Word {
   deleted: boolean
   /** Keep recognition and spelling corrections separate from media edits. */
   originalText?: string
+  /** Offsets in ms, scoped to deletion or a particular shortened pause. */
+  trim?: Trim
+  /** Explicit waveform edges, not an automatic pause cut with speech padding. */
+  waveCut?: boolean
+  breakBefore?: boolean
+  /** Opening audio owned by this clip before its first aligned word. */
+  leadIn?: number
+  /** Placeholder for a whole source clip with no timed text. */
+  mediaOnly?: boolean
+  /** Sustained audio with no aligned text. Never auto-trim. */
+  audible?: boolean
   /** Seconds left in a shortened gap. Original timestamps are never rewritten. */
   keep?: number
   /** Locked media includes overlapping speech and untranscribed tails. */
@@ -21,15 +33,11 @@ export interface Token extends Word {
 export type Range = { start: number; end: number }
 export type Clip = Range & { offset: number }
 export const MIN_PAUSE = 0.4
-export const PRE_ROLL = 0.03
+export { PRE_ROLL } from './cutRanges'
 export const TAIL_LIMIT = 120
 const epsilon = 1e-7
 
-/** A time span without word labels may still contain speech. Always use the
- * original span to decide if the user needs to check it, including old drafts. */
-export function needsGapReview(t: Token) {
-  return t.kind === 'pause' && (!!t.reviewBefore || t.end - t.start > 5 + epsilon)
-}
+export { needsGapReview } from './cutRanges'
 
 export function gapStatus(t: Token, threshold: number, keep: number) {
   if (
@@ -132,6 +140,7 @@ export function paragraphs(tokens: readonly Token[]): Paragraph[] {
     const lastText = tokens[i - 1]?.kind === 'pause' ? tokens[i - 2]?.text : tokens[i - 1]?.text
     if (
       !prev ||
+      t.breakBefore ||
       t.speaker !== prev.speaker ||
       (t.kind === 'word' &&
         (chars >= 120 ||
@@ -158,7 +167,14 @@ export function needsSpace(left: string, right: string) {
 
 export function transcript(tokens: readonly Token[]) {
   // Discarded takes must not contribute to the clean transcript's line breaks.
-  const retained = tokens.filter((t) => !t.deleted)
+  let pendingBreak = false
+  const retained: Token[] = []
+  for (const t of tokens) {
+    if (t.breakBefore || t.mediaOnly) pendingBreak = true
+    if (t.deleted || t.mediaOnly) continue
+    retained.push(pendingBreak && !t.breakBefore ? { ...t, breakBefore: true } : t)
+    pendingBreak = false
+  }
   return paragraphs(retained)
     .map((row) => {
       const body = retained.slice(row.first, row.last + 1).reduce((s, t) => {
@@ -176,45 +192,10 @@ export function transcript(tokens: readonly Token[]) {
  * Audio crossfades borrow handles across each cut without shifting these times.
  */
 export function buildPlan(tokens: readonly Token[], duration: number, original = false) {
-  const cuts: Range[] = [],
+  const cuts: Range[] = original
+      ? []
+      : cutDetails(tokens, duration).map(({ start, end }) => ({ start, end })),
     clips: Clip[] = []
-  let previousSpeechEnd = 0
-  function cut(start: number, end: number) {
-    if (end - start <= epsilon) return
-    const previous = cuts.at(-1)
-    if (previous && start <= previous.end + epsilon) previous.end = Math.max(previous.end, end)
-    else cuts.push({ start, end })
-  }
-  if (!original)
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]
-      if (token.kind === 'word') previousSpeechEnd = Math.max(previousSpeechEnd, token.end)
-      if (token.protected) continue
-      if (token.deleted) {
-        const next = tokens[i + 1]
-        const start = i === 0 ? 0 : token.start
-        let end = next?.start ?? duration
-        // Leave a consonant/breath pad only where unlabelled audio exists.
-        // The end of a removed word is the lower bound, even if timestamps touch.
-        if (next?.kind === 'word' && !next.deleted) {
-          end = Math.max(previousSpeechEnd, end - PRE_ROLL)
-        }
-        cut(start, end)
-      } else if (token.kind === 'pause' && token.keep !== undefined) {
-        const span = token.end - token.start
-        if (!Number.isFinite(token.keep) || token.keep <= 0 || token.keep >= span) continue
-        // Split the retained room tone around an internal cut. On the outside
-        // of the recording, retain the part immediately adjoining speech.
-        // A recovered untranscribed tail may follow a former end gap.
-        const left =
-          i === 0
-            ? 0
-            : i === tokens.length - 1 || (tokens[i + 1]?.protected && tokens[i + 1].kind === 'pause')
-              ? token.keep
-              : token.keep / 2
-        cut(token.start + left, token.end - (token.keep - left))
-      }
-    }
   let total = 0,
     cursor = 0
   function keepUntil(end: number) {
@@ -260,15 +241,28 @@ export function editedAt(plan: Plan, source: number) {
 // A rough cut stores just the newly removed tokens and shortened gaps. Keeping
 // both in one patch also makes one undo step survive a draft round trip.
 type RoughCut = { type: 'rough'; indices: number[]; gaps: number[]; keep: number }
+export type Span = Range & { asset: number }
+export type Arrangement = { tokens: Token[]; sequence: Span[] }
+export type SplicePatch = {
+  type: 'splice'
+  indices: []
+  at: number
+  before: Token[]
+  after: Token[]
+  previous?: Span[]
+  next: Span[]
+}
 export type Patch =
+  | SplicePatch
   | (RoughCut & { prior: (number | null)[] })
   | { type: 'toggle'; indices: number[] }
   | { type: 'shorten'; indices: number[]; keep: number; prior: (number | null)[] }
   | { type: 'correct'; indices: number[]; from: string; to: string }
   | { type: 'rename'; indices: number[]; from: string; to: string }
-export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[] }
+export type History = { tokens: Token[]; undo: Patch[]; redo: Patch[]; sequence?: Span[] }
 export type Edit =
   | (RoughCut & { threshold?: number; confirmedGaps?: number[] })
+  | { type: 'compose'; document: Arrangement }
   | { type: 'reset'; tokens: Token[] }
   | { type: 'complete'; history: History }
   | { type: 'toggle'; indices: number[] }
@@ -284,7 +278,7 @@ export function initial(tokens: Token[]): History {
 
 function patchFor(
   tokens: Token[],
-  action: Exclude<Edit, { type: 'reset' | 'complete' | 'undo' | 'redo' }>,
+  action: Exclude<Edit, { type: 'reset' | 'complete' | 'undo' | 'redo' | 'compose' }>,
 ): Patch | null {
   if (action.type === 'correct') {
     const token = tokens[action.index]
@@ -350,6 +344,33 @@ function patchFor(
   return indices.length ? { type: 'toggle', indices } : null
 }
 
+// Keep only the changed run, never PCM or files, in a history entry.
+function spliceFor(h: History, next: Arrangement): SplicePatch | null {
+  const a = h.tokens,
+    b = next.tokens
+  if (!b.length || !next.sequence.length) return null
+  let at = 0,
+    tail = 0
+  while (at < Math.min(a.length, b.length) && a[at] === b[at]) at++
+  if (at === a.length && at === b.length && h.sequence === next.sequence) return null
+  while (tail < Math.min(a.length, b.length) - at && a[a.length - 1 - tail] === b[b.length - 1 - tail])
+    tail++
+  return {
+    type: 'splice',
+    indices: [],
+    at,
+    before: a.slice(at, a.length - tail),
+    after: b.slice(at, b.length - tail),
+    previous: h.sequence,
+    next: next.sequence,
+  }
+}
+export function applySplice(tokens: Token[], p: SplicePatch, backwards: boolean) {
+  const insert = backwards ? p.before : p.after
+  const remove = backwards ? p.after : p.before
+  return tokens.slice(0, p.at).concat(insert, tokens.slice(p.at + remove.length))
+}
+
 export function edit(h: History, action: Edit): History {
   if (action.type === 'reset') return initial(action.tokens)
   if (action.type === 'complete') return action.history
@@ -367,11 +388,20 @@ export function edit(h: History, action: Edit): History {
     redo = redo.slice(0, -1)
     undo = [...undo, patch]
   } else {
-    const next = patchFor(h.tokens, action)
+    const next = action.type === 'compose' ? spliceFor(h, action.document) : patchFor(h.tokens, action)
     if (!next) return h
     patch = next
     undo = [...undo.slice(-99), patch]
     redo = []
+  }
+  if (patch.type === 'splice') {
+    const sequence = backwards ? patch.previous : patch.next
+    return {
+      tokens: applySplice(h.tokens, patch, backwards),
+      undo,
+      redo,
+      ...(sequence ? { sequence } : {}),
+    }
   }
   const tokens = h.tokens.slice()
   function setGap(i: number, keep: number | null) {
@@ -399,7 +429,7 @@ export function edit(h: History, action: Edit): History {
       else setGap(i, backwards ? patch.prior[j] : patch.keep)
     }
   })
-  return { tokens, undo, redo }
+  return { tokens, undo, redo, ...(h.sequence ? { sequence: h.sequence } : {}) }
 }
 
 export const fmt = (seconds: number, tenth = false) => {

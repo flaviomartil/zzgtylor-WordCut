@@ -6,6 +6,8 @@ import { tr } from './i18n'
 import type { Track } from './project'
 import { recognitionText } from './recognitionText'
 import { completeHistory } from './partial'
+import { inspectGaps } from './intake'
+import { transcribeLocal, preferredDevice } from './localAsr'
 import type { History } from './edl'
 
 // Opening from the preview bar starts one local job. A close, retry, or editor
@@ -33,10 +35,10 @@ export function ContinueDialog({
       setError('')
       setStatus(tr('准备继续转写…', 'Preparing to resume…'))
       try {
-        const { transcribeLocal } = await import('./localAsr')
         signal.throwIfAborted()
         const raw = await transcribeLocal(track.buffer, {
           signal,
+          device: attempt ? 'cpu' : preferredDevice(),
           startSeconds: partial.seconds,
           language: partial.language,
           model: partial.model,
@@ -51,7 +53,10 @@ export function ContinueDialog({
           notice = message
         })
         signal.throwIfAborted()
-        finish(completeHistory(history, words, track.duration, partial.seconds), notice)
+        const next = completeHistory(history, words, track.duration, partial.seconds)
+        next.tokens = await inspectGaps(next.tokens, track.buffer, signal)
+        signal.throwIfAborted()
+        finish(next, notice)
       } catch (e) {
         if (!signal.aborted) setError(message(e))
       }
@@ -80,7 +85,7 @@ export function ContinueDialog({
         </button>
         {error && (
           <button className="btn primary" onClick={() => retry((n) => n + 1)}>
-            {tr('重试', 'Retry')}
+            {tr('使用 CPU 重试', 'Retry on CPU')}
           </button>
         )}
       </div>

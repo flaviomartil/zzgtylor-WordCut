@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react'
 import {
+  Clapperboard,
+  UsersRound,
+  BookA,
   Sparkles,
   Pause,
   MessageSquareMore,
@@ -19,6 +22,8 @@ import type { RoughOptions } from './RoughDialog'
 import { slider } from './Timeline'
 import type { Suggestion } from './ai'
 interface Props {
+  toolsLocked: boolean
+  studio: (v: 'terms' | 'voices' | 'highlights') => void
   rough: (options: RoughOptions) => void
   preview: (v: Set<number> | null) => void
   tokens: Token[]
@@ -35,6 +40,8 @@ interface Props {
   review: (s: Suggestion, action: 'jump' | 'apply' | 'dismiss') => void
 }
 export function Tools({
+  studio,
+  toolsLocked,
   rough,
   preview,
   tokens,
@@ -107,7 +114,10 @@ export function Tools({
   )
   const optional = list.filter(([k]) => !defaultFillers.includes(k))
   const basic = list.filter(([k]) => defaultFillers.includes(k))
-  const hasWords = useMemo(() => tokens.some((t) => t.kind === 'word' && !t.deleted), [tokens])
+  const hasWords = useMemo(
+    () => tokens.some((t) => t.kind === 'word' && !t.deleted && !t.mediaOnly),
+    [tokens],
+  )
   return (
     <>
       {opened && (
@@ -126,6 +136,20 @@ export function Tools({
             </button>
             <button className="icon mobile-tools" onClick={close} aria-label={tr('关闭', 'Close')}>
               <X />
+            </button>
+          </div>
+          <div className="studio-tools">
+            <button disabled={toolsLocked || !hasWords} onClick={() => studio('terms')}>
+              <BookA size={15} />
+              {tr('自定义词库', 'Glossary')}
+            </button>
+            <button disabled={toolsLocked || !hasWords} onClick={() => studio('voices')}>
+              <UsersRound size={15} />
+              {tr('说话人', 'Speakers')}
+            </button>
+            <button disabled={toolsLocked || !hasWords} onClick={() => studio('highlights')}>
+              <Clapperboard size={15} />
+              {tr('精彩片段', 'Highlights')}
             </button>
           </div>
           <div className="tool-card">

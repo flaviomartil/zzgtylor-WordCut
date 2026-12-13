@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronUp, Film, LoaderCircle, VideoOff } from 'lucide-rea
 import { fmt, type Plan } from './edl'
 import { tr } from './i18n'
 import type { Track } from './project'
-import { followAudio, previewCue, type PreviewClock } from './videoSync'
+import { followAudio, mappedCue, type PreviewClock } from './videoSync'
 import './videoPreview.css'
 
 type Props = {
@@ -19,7 +19,7 @@ function Picture({
   p,
 }: {
   file: File
-  cue: NonNullable<ReturnType<typeof previewCue>>
+  cue: NonNullable<ReturnType<typeof mappedCue>>
   p: PreviewClock
 }) {
   const element = useRef<HTMLVideoElement>(null)
@@ -85,7 +85,8 @@ export function VideoPreview({ track, plan, p, compact = false }: Props) {
   const action = hidden
     ? tr('显示画面预览', 'Show video preview')
     : tr('收起画面预览', 'Hide video preview')
-  const cue = previewCue(plan, p.source, track.picture)
+  const cue = mappedCue(track, plan, p.source)
+  const media = cue && track.assets ? track.assets[cue.asset] : track
   return (
     <section
       className={'video-preview' + (hidden ? ' collapsed' : '') + (compact ? ' compact' : '')}
@@ -117,14 +118,18 @@ export function VideoPreview({ track, plan, p, compact = false }: Props) {
         <>
           <div className="vp-picture">
             {cue ? (
-              <Picture file={track.file} cue={cue} p={p} />
+              media.video ? (
+                <Picture key={cue.asset} file={media.file} cue={cue} p={p} />
+              ) : (
+                <span>{tr('此处仅有音频，MP4 将补黑帧。', 'Audio only here. MP4 uses black frames.')}</span>
+              )
             ) : (
               <span>{tr('没有保留画面', 'No footage retained')}</span>
             )}
           </div>
           <div className="vp-meta">
             <span>
-              {track.video.width} × {track.video.height}
+              {track.assets && track.sequence ? media.name : track.video.width + ' × ' + track.video.height}
             </span>
             {cue && (
               <time>

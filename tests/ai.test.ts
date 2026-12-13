@@ -216,3 +216,45 @@ test('long chapter requests use disjoint sentence windows and valid, absolute an
   assert.equal(notes, '00:00 Start\n01:20:00 Final topic')
   assert.equal(calls.length, 2)
 })
+
+test('media-only names stay out of AI requests and block suggestions that span unrelated recordings', async (t) => {
+  const data = [
+    speech('Start.', 0, 1),
+    speech('Yes.', 1, 2),
+    { ...speech('untimed-file-name.wav', 2, 4), mediaOnly: true },
+    speech('No.', 4, 5),
+    speech('End.', 5, 6),
+  ]
+  const calls = mockGemini(t, () => ({ suggestions: [{ start: 1, end: 3, reason: 'not connected' }] }))
+  const findings = await detectRetakes(data, fakeKey, signal(), noop)
+  assert.doesNotMatch(await calls[0].text(), /untimed-file-name/)
+  assert.deepEqual(findings, [])
+})
+
+test('explicit highlight reranking sends only candidate IDs and kept quotes, ignores hallucinated ranges, repeated IDs and unsafe titles', async (t) => {
+  const { chooseHighlights } = await import('../src/ai')
+  const example = [
+    { first: 4, last: 6, start: 12.1, end: 23, text: 'Chosen quote.', reason: 'local note' },
+    { first: 8, last: 12, start: 31.4, end: 52, text: 'Second quote.', reason: 'other local note' },
+  ]
+  const calls = mockGemini(t, () => ({
+    highlights: [
+      { start: 99, reason: 'unknown' },
+      { start: 8, reason: '<b>Useful tip</b>' },
+      { start: 8, reason: 'twice' },
+      { start: 4, reason: 'https://oops.invalid' },
+    ],
+  }))
+  const ranked = await chooseHighlights(example, fakeKey, signal(), noop)
+  assert.equal(calls.length, 1)
+  assert.equal(ranked.length, 1)
+  assert.deepEqual(ranked[0], { ...example[1], reason: 'Useful tip' })
+  const body = await calls[0].json()
+  assert.deepEqual(JSON.parse(body.input), [
+    [4, 'Chosen quote.'],
+    [8, 'Second quote.'],
+  ])
+  assert.equal(body.store, false)
+  await assert.rejects(chooseHighlights(example, fakeKey, AbortSignal.abort(), noop))
+  assert.equal(calls.length, 1)
+})

@@ -392,3 +392,33 @@ test('protected words allow text correction, but correction history cannot targe
   await saveDraft('broken', 0, track(), changed)
   await assert.rejects(open('broken'), /草稿数据不完整/)
 })
+
+test('reopen a full caption longer than 120 characters after a structured batch correction', async () => {
+  const original = 'Long text '.repeat(16) + 'John'
+  const t = tokenize([{ speaker: 'Name', start: 0, end: 5, text: original }], 5)
+  const corrected = { ...t[0], text: original.replace('John', 'Joan'), originalText: original }
+  const h = edit(initial(t), {
+    type: 'compose',
+    document: { sequence: [{ asset: 0, start: 0, end: 5 }], tokens: [corrected] },
+  })
+  await saveDraft('long-cue', 0, track(), h)
+  const restored = await open('long-cue')
+  assert.equal(restored.history.tokens[0].text, corrected.text)
+  assert.deepEqual(edit(restored.history, { type: 'undo' }).tokens, t)
+})
+
+test('a waveform cut stops exactly at the next word after draft reload and redo', async () => {
+  const { cutWave } = await import('../src/wave')
+  const { buildPlan } = await import('../src/edl')
+  const { fromTrack } = await import('../src/sequence')
+  const before = history()
+  const { document } = cutWave(fromTrack(before.tokens, 5), 1, 2)
+  const h = edit(before, { type: 'compose', document })
+  await saveDraft('wave', 0, movie, h)
+  const current = (await decodeAt('wave', 5)).history!
+  assert.equal(buildPlan(current.tokens, 5).total, 4)
+  assert.equal(current.tokens[1].waveCut, true)
+  const back = edit(current, { type: 'undo' })
+  assert.equal(buildPlan(back.tokens, 5).total, 5)
+  assert.deepEqual(edit(back, { type: 'redo' }).tokens, h.tokens)
+})

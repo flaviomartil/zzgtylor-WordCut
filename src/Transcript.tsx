@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { tr, type Language } from './i18n'
 import type { Suggestion } from './ai'
-import { memo, useState, useRef, useEffect, useMemo, type PointerEvent } from 'react'
+import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo, type PointerEvent } from 'react'
 import {
   ChevronsDown,
   Pencil,
@@ -132,6 +132,8 @@ const Line = memo(function Line({
     const cls = [
       'token',
       pause ? 'silence' : '',
+      t.audible ? 'audible' : '',
+      t.mediaOnly ? 'asset-token' : '',
       t.protected ? 'guarded' : '',
       t.keep ? 'trimmed' : '',
       marked.has(i) ? 'suggested' : '',
@@ -154,7 +156,8 @@ const Line = memo(function Line({
             : t.protected
               ? tr('未转写尾段', 'Untranscribed tail')
               : pause
-                ? tr('停顿 ' + seconds + ' 秒', seconds + ' second gap')
+                ? (t.audible ? tr('可能有人声，请试听 ', 'Possible speech, review ') : '') +
+                  tr('停顿 ' + seconds + ' 秒', seconds + ' second gap')
                 : undefined
         }
         title={
@@ -180,7 +183,8 @@ const Line = memo(function Line({
           </>
         ) : pause ? (
           <>
-            <i /> {seconds}s
+            <i /> {t.audible ? tr('可能有人声 ', 'Check audio ') : ''}
+            {seconds}s
           </>
         ) : (
           <>
@@ -238,9 +242,11 @@ function findMatches(tokens: Token[], query: string, show: boolean) {
 }
 
 interface Props {
+  editBar: import('react').ReactNode
   locale: Language
   suggestions: Suggestion[]
   review: (s: Suggestion, a: 'apply' | 'dismiss' | 'jump') => void
+  repair?: () => void
   correct: () => void
   rename: (s: string) => void
   jump: { idx: number } | null
@@ -263,10 +269,12 @@ interface Props {
 }
 const emptyHits = new Set<number>()
 export function Transcript({
+  editBar,
   locale,
   suggestions,
   review,
   rename,
+  repair,
   correct,
   jump,
   resetGap,
@@ -350,6 +358,18 @@ export function Transcript({
     if (force || r.top < v.top + 8 || r.bottom > v.bottom - 42)
       sc.scrollTo({ top: sc.scrollTop + r.top - v.top - v.height * 0.34, behavior: 'smooth' })
   }
+  useLayoutEffect(() => {
+    // Make room for the selection bar only after the pointer is released.
+    // Keep the active end of a range visible without moving text mid-drag.
+    if (!sel || drag.current || playing || search) return
+    const sc = scroller.current
+    const edge = sc?.querySelector<HTMLElement>('[data-idx="' + sel.edge + '"]')
+    if (!sc || !edge) return
+    const box = sc.getBoundingClientRect()
+    const r = edge.getBoundingClientRect()
+    if (r.bottom > box.bottom) sc.scrollTop += r.bottom - box.bottom + 8
+    else if (r.top < box.top) sc.scrollTop += r.top - box.top - 8
+  }, [sel, playing, search])
   useEffect(() => {
     if (jump) {
       setFollow(true)
@@ -372,11 +392,8 @@ export function Transcript({
   }, [q, match, search, matches])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === 'f' &&
-        !document.querySelector('dialog[open]')
-      ) {
+      if (e.isComposing || document.querySelector('dialog[open]')) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         setSearch(true)
         requestAnimationFrame(() => input.current?.select())
@@ -553,6 +570,7 @@ export function Transcript({
           </button>
         </div>
       </div>
+      {editBar}
       {search && (
         <div className="search-bar">
           <Search size={16} />
@@ -661,9 +679,15 @@ export function Transcript({
               · {(tokens[b].end - tokens[a].start).toFixed(1)} {tr('秒', 's')}
             </span>
           </span>
-          {a === b && tokens[a].kind === 'word' && !tokens[a].deleted && (
+          {a === b && tokens[a].kind === 'word' && !tokens[a].deleted && !tokens[a].mediaOnly && (
             <button onClick={correct}>
               <Pencil size={14} /> {tr('校正文字', 'Correct word')}
+            </button>
+          )}
+          {repair && !focusSuggestion && !(onlyGuarded && tokens[a].kind === 'word') && (
+            <button onClick={repair} aria-label={tr('重新转写选区', 'Retranscribe selection')}>
+              <AudioLines size={15} />
+              {tr('重新转写', 'Retranscribe')}
             </button>
           )}
           {focusSuggestion ? (

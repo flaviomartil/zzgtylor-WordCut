@@ -199,3 +199,102 @@ test('cancelling the background fingerprint rejects the original pending promise
     t.buffer.dispose?.()
   }
 })
+
+test('one-hour stereo original renders interleaved audio across page boundaries with a disposable decoder', async () => {
+  const { renderAudio, qualityFor } = await import('../src/exportAudio')
+  const { encodeWav } = await import('../src/wav')
+  const { renderTrack } = await import('../src/sequence')
+  const rate = 48000,
+    seconds = 3600
+  const bytes = header(seconds, rate, 2)
+  const file = new File([bytes], 'stereo.wav', { type: 'audio/wav' })
+  const size = 44 + seconds * rate * 4
+  Object.defineProperty(file, 'size', { value: size })
+  let supplied = 0
+  file.slice = (start = 0, end = size) => {
+    const part = new Blob()
+    part.stream = () => {
+      let pos = start
+      return new ReadableStream({
+        pull(controller) {
+          const n = Math.min(end - pos, 65536)
+          if (!n) return controller.close()
+          const data = new Uint8Array(n)
+          for (let i = 0; i < n; i++) data[i] = pos + i < 44 ? bytes[pos + i] : [0, 32, 0, 192][(pos + i) % 4]
+          supplied += n
+          pos += n
+          controller.enqueue(data)
+        },
+      })
+    }
+    return part
+  }
+  const track = await makeTrack(file, false, undefined, undefined, 'b'.repeat(64))
+  try {
+    const quality = qualityFor(track)
+    assert.equal(quality?.sampleRate, 48000)
+    assert.equal(quality?.numberOfChannels, 2)
+    const hd = renderAudio(track)
+    const mix = hd.buffer
+    try {
+      assert.equal(mix.numberOfChannels, 2)
+      assert.equal(mix.sampleRate, rate)
+      const [l, r] = await mix.read(rate * 8 - 3, rate * 8 + 3)
+      assert.deepEqual([...l], Array(6).fill(0.25))
+      assert.deepEqual([...r], Array(6).fill(-0.5))
+      const wav = Buffer.from(
+        await (await encodeWav(mix, [{ start: seconds - 0.1, end: seconds }])).arrayBuffer(),
+      )
+      assert.equal(wav.readUInt32LE(24), 48000)
+      assert.equal(wav.readUInt16LE(22), 2)
+      assert.equal(wav.length, 44 + 4800 * 4)
+      // A trimmed head fades in over 3 ms (144 frames at 48 kHz).
+      const stereo = (frame: number) => [wav.readInt16LE(44 + frame * 4), wav.readInt16LE(46 + frame * 4)]
+      assert.deepEqual(stereo(0), [0, 0])
+      assert.deepEqual(stereo(100), [5689, -11378])
+      assert.deepEqual(stereo(144), [8192, -16384])
+      assert.deepEqual(stereo(2400), [8192, -16384])
+    } finally {
+      hd.close()
+    }
+    await assert.rejects(mix.read(0, 1), { name: 'AbortError' })
+    assert.equal(track.buffer.sampleRate, 24000)
+    assert.equal(track.buffer.numberOfChannels, 1)
+    assert.ok(Math.abs((await track.buffer.read(100, 101))[0][0] + 0.125) < 1e-5)
+    const timeline = renderTrack(
+      [track],
+      [
+        { asset: 0, start: 0, end: 1 },
+        { asset: 0, start: 8, end: 9 },
+      ],
+    )
+    const joined = renderAudio(timeline)
+    try {
+      assert.equal(joined.buffer.numberOfChannels, 2)
+      assert.equal(joined.buffer.sampleRate, rate)
+      assert.equal(joined.buffer.duration, 2)
+      const [a, b] = await joined.buffer.read(60000, 60001)
+      assert.equal(a[0], 0.25)
+      assert.equal(b[0], -0.5)
+    } finally {
+      joined.close()
+    }
+    assert.ok(supplied < 64 * 1024 * 1024)
+  } finally {
+    track.buffer.dispose?.()
+  }
+})
+
+test('editing format stays unchanged on short or already full-quality material', async () => {
+  const { qualityFor, renderAudio } = await import('../src/exportAudio')
+  const track = await makeTrack(new File([header(1, 44100, 1), new Uint8Array(88200)], 'short.wav'))
+  try {
+    assert.equal(qualityFor(track), undefined)
+    const hd = renderAudio(track)
+    assert.equal(track.buffer, hd.buffer)
+    hd.close()
+    assert.equal((await track.buffer.read(20, 40))[0].length, 20)
+  } finally {
+    track.buffer.dispose?.()
+  }
+})

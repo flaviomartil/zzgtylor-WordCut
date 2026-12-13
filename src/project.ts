@@ -1,4 +1,5 @@
-import { initial, tokenize, type Word, type Token } from './edl'
+import { validateArrangement } from './sequence'
+import { initial, tokenize, type Word, type Token, type Span } from './edl'
 import { tr } from './i18n'
 import { digestBlob } from './mediaHash'
 import type { AudioSource } from './source'
@@ -13,6 +14,9 @@ import {
 } from './mp3Recovery'
 
 export interface Track {
+  /** A virtual document can reference the same source multiple times. */
+  sequence?: import('./edl').Span[]
+  assets?: Track[]
   title: string
   name: string
   duration: number
@@ -70,9 +74,13 @@ export async function fingerprint(
   return digestBlob(file, signal, progress)
 }
 
-export function validCorrection(text: unknown): text is string {
+export function validCorrection(text: unknown, maxLength = 120): text is string {
   return (
-    typeof text === 'string' && !!text && text === text.trim() && text.length <= 120 && !/[\r\n]/.test(text)
+    typeof text === 'string' &&
+    !!text &&
+    text === text.trim() &&
+    text.length <= maxLength &&
+    !/[\r\n]/.test(text)
   )
 }
 
@@ -81,6 +89,26 @@ export function projectData(track: Track, tokens: Token[]) {
     throw new Error(
       tr('原片校验尚未完成，暂时无法备份。', 'Wait for media verification before backing up.'),
     )
+  if (track.sequence && track.assets) {
+    // Extra immutable sources can still be needed by Undo. An export only
+    // references the current edit and its base, never unrelated old clips.
+    const used = [...new Set([0, ...track.sequence.map((s) => s.asset)])]
+    const indices = new Map(used.map((n, i) => [n, i]))
+    const assets = used.map((n) => {
+      const original = track.assets![n]
+      return { name: original.name, sha256: original.hash, duration: original.duration }
+    })
+    const sequence = track.sequence.map((s) => ({ ...s, asset: indices.get(s.asset)! }))
+    validateArrangement(
+      { tokens, sequence },
+      assets.map((s) => s.duration),
+    )
+    return JSON.stringify(
+      { format: 'wordcut-edl', version: 5, title: track.title, audio: assets[0], assets, sequence, tokens },
+      null,
+      2,
+    )
+  }
   const protectedFrom = !track.partial ? recoveredBoundary(tokens) : undefined
   return JSON.stringify(
     {
@@ -99,7 +127,8 @@ export function projectData(track: Track, tokens: Token[]) {
 export function openDocument(
   doc: unknown,
   track: Track,
-): { title: string; tokens: Token[]; partial?: PartialTranscript } {
+  extras: Track[] = [],
+): { title: string; tokens: Token[]; partial?: PartialTranscript; sequence?: Span[] } {
   if (Array.isArray(doc)) {
     if (doc.some((w, i) => !w || w.start < (doc[i - 1]?.start || 0) || w.end > track.duration + 0.25))
       throw new Error(
@@ -111,6 +140,41 @@ export function openDocument(
     return { title: track.title, tokens: tokenize(doc as Word[], track.duration) }
   }
   const d = doc as ReturnType<typeof JSON.parse>
+  if (d?.format === 'wordcut-edl' && d.version === 5) {
+    const files = [track, ...extras]
+    if (
+      !Array.isArray(d.assets) ||
+      d.assets.length !== files.length ||
+      d.partial !== undefined ||
+      d.audio?.sha256 !== track.hash ||
+      files.some((file, i) => {
+        const saved = d.assets[i]
+        return (
+          !saved ||
+          !file.hash ||
+          saved.sha256 !== file.hash ||
+          !Number.isFinite(saved.duration) ||
+          Math.abs(saved.duration - file.duration) > 0.1
+        )
+      })
+    )
+      throw new Error(
+        tr(
+          '请同时选择工程引用的所有原始素材，文件校验需一致。',
+          'Select all matching original files referenced by the project.',
+        ),
+      )
+    const { tokens, sequence } = d
+    validateArrangement(
+      { tokens, sequence },
+      d.assets.map((s: { duration: number }) => s.duration),
+    )
+    return {
+      title: typeof d.title === 'string' && d.title.trim() ? d.title.trim().slice(0, 120) : track.title,
+      tokens,
+      sequence,
+    }
+  }
   if (!d || d.format !== 'wordcut-edl' || ![1, 2, 3, 4].includes(d.version) || !Array.isArray(d.tokens))
     throw new Error(
       tr(
@@ -164,6 +228,7 @@ export function openDocument(
       throw invalid()
     // Recompute protection from the media length. Never trust a saved deletion on an untranscribed tail.
     if (t.kind === 'pause' && saved.reviewBefore === true) t.reviewBefore = true
+    if (t.kind === 'pause' && saved.audible === true) t.audible = t.reviewBefore = true
     if (t.kind === 'word' && saved.originalText !== undefined) {
       if (typeof saved.originalText !== 'string' || !saved.originalText.trim() || !validCorrection(t.text))
         throw invalid()

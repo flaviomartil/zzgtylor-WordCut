@@ -1,0 +1,91 @@
+# WordCut Studio · 文稿剪辑预览版
+
+[中文](#中文) · [English](#english)
+
+## 中文
+
+本指南对应当前分支。进入项目目录，使用 Node.js 24 运行 `npm ci` 和 `npm run dev`，打开终端显示的本地地址。首次准备模型需要联网。官网演示和旧版工程读取器的功能可能不同。
+
+### 用一段视频试剪
+
+1. 把 [before.mp4](../public/examples/before.mp4) 和 [words.json](../public/examples/words.json) 一起拖入编辑器，点「打开项目」。这条路径无需密钥和模型下载。想试字幕工作流，可以把 JSON 换成 [before.vtt](../public/examples/before.vtt)。
+2. 划选从 “Well” 到 “start over.” 的口误，按退格键。点「剪口微调」，循环试听，再调整两侧。想恢复时，打开「显示已删」，选中删掉的文字再按退格键。
+3. 点「重排段落」，把末段拖到开头，或聚焦拖动手柄后按 Alt + ↑ / ↓。确认后试听。选一句按 ⌘ / Ctrl + C，再点击目标词，按 ⌘ / Ctrl + V 粘到它前面，按 ⌘ / Ctrl + Shift + V 粘到后面。
+4. 点「导出 → MP4」，勾选烧录字幕，预览后导出。需要观众自由开关字幕时，保留干净视频，另外导出 SRT 或 WebVTT。需要以后继续剪时，另存 JSON 和全部原片。
+
+### 十二个工具
+
+| 入口 | 操作和边界 |
+| --- | --- |
+| 导入 → 本地转写 → 运行模式 | 默认使用 CPU 兼容模式和 Whisper Base。开始识别后显示运行模式、当前段数和已用时间。Tiny 占用更小。可以尝试 WebGPU，失败时回到 CPU。先试剪 60 秒适合检查识别质量。 |
+| 停顿检查 | 检测时间戳空白中的声音，跳过有风险的批量缩短。语音、音乐、噪声都可能触发提示。请试听后决定是否剪掉。它也会漏掉很轻的声音。 |
+| 选中内容 → 重新转写 | 先试听，再用本地模型处理选区。确认后只替换该段文稿。先恢复段内的删除和已缩短的停顿。重叠发言保持保护。 |
+| 剪口微调与波形剪辑 | 先删文字或缩短停顿，再循环试听，滑杆每步 1 毫秒，按钮每步 10 毫秒。没转成字的声音可直接点播放栏的「波形剪辑」处理。 |
+| 剪切片段、复制片段、粘贴 | 声音和画面随文字一起移动。剪切用 ⌘ / Ctrl + X。媒体剪贴板只对当前打开的工程有效。系统剪贴板只复制保留文字，关闭页面前先粘贴要用的片段。 |
+| 重排段落 | 支持拖动、上下按钮和键盘。拖动只改变待确认的顺序，确认后可用 ⌘ / Ctrl + Z 撤销。共享同一音轨的重叠发言不能从中间拆开。 |
+| 说话人 → 自动区分 | 本机按音高与音色分组，人数可自动判断或指定 1–6 人。试听并改正分组，再应用标签。短句、相似声线和背景噪声会降低准确性。 |
+| 导入 → 选择 SRT / VTT | 用 UTF-8 字幕配对原片。默认以整句的起止时间剪辑，导入不会猜每个词的时间。需要细剪时重新转写该句，或直接导入逐词 JSON。 |
+| 自定义词库 | 每行一条规则，如 `Word Cat => WordCut`。先看匹配，取消误中的条目，再应用。修改影响文稿和字幕，原声保持不变。点「保存词库」后可在同一浏览器、同一站点复用。 |
+| 导出 → MP4 → 烧录字幕 | 选择半透明底、白字描边或金色描边，可调字号、位置和说话人姓名。字幕按剪后时间绘制，烧录后无法在播放器中单独关闭。需浏览器支持视频解码和 H.264 编码。 |
+| 精彩片段 | 本地根据剪后文字、句子关联度和提示词推荐，目标约 10、15、30 或 60 秒。试听后可多选「单独导出」，原工程保持不变。「仅保留所选」会改动当前工程，可撤销。 |
+| 添加素材 | 可一次选择多份录音和视频。每份素材可配同名 SRT、VTT 或逐词 JSON，也可整段添加或本地转写。拼接在同一条时间线上，不能同时叠放多个轨道。 |
+
+### 处理没转成字的声音
+
+点时间轴靠近咳嗽或背景音的位置，选择「波形剪辑」。窗口会定位到就近的无字区间。也可以选另一段，在波形上拖选红色部分，或直接输入起止秒数，最短 20 毫秒。点「试听选区原音」确认没有需要的发言，再点「循环听剪后效果」。确认剪掉后可撤销或在文稿中恢复。带时间戳的词和锁定发言需要在文稿中处理。整段导入的无文稿素材也能在这里拆分。
+
+### 保存和交付
+
+- 一小时以上的单个素材使用 24 kHz 单声道试听。导出窗口列出最终音频采样率和声道数。适用的单声道或双声道长素材会默认勾选「从原片重新读取音频」，可取消勾选以使用试听混音。原片重读保留立体声，按当前工程支持的采样率输出，最高 48 kHz。多声道原始分轨可通过 XML 回链。
+- 新密钥默认只在当前标签页使用。在「API 密钥」中勾选「在这台设备上记住密钥」后才会跨会话保留。旧版的已保存设置继续生效，可用「清除密钥」删除。在帮助窗口可以打开项目 GitHub 仓库。
+
+- 试剪模式的尾段会保留在导出媒体中。请先完成续转和原片校验，再使用需要改变段落顺序的工具。校正文字不会生成新的声音。
+- 多素材项目的示例配对为 `A.mp4`、`A.srt`、`B.wav`、`B.vtt`。编辑器按文件名配对。打开 v5 备份时使用内容哈希匹配，可以重新选择改名后的原片。JSON 包含已删文字和剪辑决定，不包含媒体或 API 密钥。请将备份视为私人文件。
+- 视频按时间线中首个视频的画幅与帧率设置导出，其他画面等比适配，纯音频段使用黑底。精剪到毫秒的声音会保留，画面剪点按帧对齐。混合帧率、手机变帧率和有独立时码的素材，建议先导出短片核对首尾。
+- FCPXML 和 FCP 7 XML 可逐份指定原片路径。留空时在剪辑软件里回链。时间线交换保留剪点，音频淡化和烧录字幕请使用直接导出的成片。把 WAV 从零点对齐并静音原轨，可以复用混音。
+- 本地推荐使用 TextRank 和规则。只有主动点击「发送候选文稿并复选」才会将候选文稿及编号发给 Google，可能产生费用。Gemini 转写会单独请求确认上传音轨。默认本地流程不需要这些权限。
+- 浏览器草稿受站点存储限制，跨端前保留原片和 JSON。手机上从文稿右上的调节图标打开快捷剪辑，长项目和大视频建议使用桌面 Chrome。
+
+## English
+
+This guide covers the current branch. Use Node.js 24 and run `npm ci` and `npm run dev` from the project root. Open the local URL printed by Vite. The first setup downloads the model files. The published site and older project readers may have a different feature set.
+
+### Try a real edit
+
+1. Drop [before.mp4](../public/examples/before.mp4) and [words.json](../public/examples/words.json) together and click **Open project**. This path needs no key or model download. For cue editing, use [before.vtt](../public/examples/before.vtt) in place of the JSON.
+2. Select the false start from “Well” through “start over.” Press Backspace. Choose **Fine trim** to loop the join and adjust either side. To restore a deletion, turn on **Show cuts**, select it and press Backspace again.
+3. Open **Arrange** and drag the last paragraph to the top. You can also focus the handle and press Alt + ↑ / ↓. Confirm the order and listen. Select a sentence and press ⌘ / Ctrl + C. Click a destination and press ⌘ / Ctrl + V to paste before it, or ⌘ / Ctrl + Shift + V to paste after it.
+4. Choose **Export → MP4**, turn on **Burn captions into MP4**, preview the style and export. For toggleable subtitles, export a clean MP4 and a separate SRT or VTT. Keep a JSON backup and all originals for further editing.
+
+### Tools at a glance
+
+| Where | What to expect |
+| --- | --- |
+| Import → On device → Processing mode | CPU compatibility and Whisper Base are the defaults. Follow the active engine, segment number and elapsed time as transcription runs. Tiny uses less memory. Try WebGPU for acceleration with CPU fallback. Preview the first minute to check quality. |
+| Gap review | Activity in an untimed stretch can protect it from batch shortening. Listen before opting in. Music and noise can trigger flags and quiet speech can be missed. |
+| Select → Retranscribe | Listen, transcribe locally and apply the reviewed passage. Restore deletions and shortened gaps inside the selection first. Shared speech stays protected. |
+| Fine trim and waveform cut | Loop a splice after removing words or shortening a pause. Sliders move in 1 ms steps and buttons move 10 ms. Choose **Waveform cut** to remove unlabelled sounds. |
+| Cut, copy and paste | Use ⌘ / Ctrl + X to cut. Media travels with the words inside the open project. The system clipboard receives only retained text. Paste media before closing the project. |
+| Arrange paragraphs | Use drag handles, arrow buttons or the keyboard. Confirm and use ⌘ / Ctrl + Z to undo. Avoid splitting overlapping voices that share a single track. |
+| Speakers → Detect speakers | Experimental local grouping by pitch and timbre. Choose Auto or 1–6 speakers. Listen, relabel and apply. Short turns, noisy speech and similar voices need review. |
+| Import → Choose SRT / VTT | Pair UTF-8 captions with the original. Each cue is a single editable unit. Retranscribe it or import word JSON for finer timing. |
+| Glossary | Enter one rule per line, such as `Word Cat => WordCut`. Review exceptions before applying. Only the text and captions change. Save explicitly to reuse on this browser and origin. |
+| Export → MP4 → Burn captions | Choose soft box, outline or gold, adjust size, position and speaker labels. Burned captions are permanent. The browser needs video decoding and H.264 encoding support. |
+| Highlights | Local recommendations target 10, 15, 30 or 60 seconds. Listen and **Export selection** for a separate reel. **Keep selection** changes the project and supports Undo. |
+| Add media | Choose multiple audio and video files. Add matching SRT, VTT or word JSON, transcribe locally or keep whole clips. Files play in sequence on one timeline. |
+
+### Cut a sound with no text
+
+Seek near an unwanted sound and choose **Waveform cut** in the player. Select the nearest unlabelled interval or pick another one. Drag over the waveform or enter start and end times in seconds, allowing at least 20 ms. Listen to the selected audio and loop the edited join before applying. Undo or restore the removed section from the transcript. Aligned words, locked dialogue and unprocessed tails stay protected. Whole media clips with no text can also be split this way.
+
+### Keep the project editable
+
+- Individual recordings of an hour or more use a 24 kHz mono preview. Export shows the output rate and channel count. Where available, **Render from original audio** is enabled for mono and stereo sources. It restores stereo and uses a supported output rate up to 48 kHz. Uncheck it to keep the preview mix. Use XML for multichannel originals.
+- New keys use the current tab by default. In **API key**, opt into **Remember on this device** if you want the key to persist. Older remembered keys remain available until removed. Open keyboard help to find the GitHub repository.
+
+- Finish a first-minute preview and source verification before rearranging clips. The untranscribed tail remains in media exports. Correcting a word leaves the sound unchanged.
+- Pair files by stem, such as `A.mp4`, `A.srt`, `B.wav` and `B.vtt`. When reopening v5 JSON, WordCut matches originals by hash even if their names changed. A backup includes deletions, timing and edits. Media and keys stay separate. Treat the backup as private.
+- The first video sets the output frame shape and rate, subject to resolution and frame-rate limits. Other pictures fit without stretching. Audio-only spans have a black picture. Video cuts snap to frames. Check both ends of a short export when using mixed frame rates or phone footage.
+- FCPXML and FCP 7 XML accept optional paths for each original. Blank paths require relinking. XML carries cut points. Use the rendered movie for burned captions, or line the WAV up at zero and mute the linked audio to keep the mix.
+- Local highlights use TextRank and phrase cues. Only **Send quotes for review** sends candidate text and IDs to Google for reranking. Charges may apply. Gemini transcription separately asks for permission to upload audio.
+- Drafts depend on browser storage. Back up the project before switching devices. On mobile use the sliders icon in the transcript header to reach quick edits. Use desktop Chrome for larger exports.

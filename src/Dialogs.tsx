@@ -16,18 +16,23 @@ import {
   Headphones,
   LoaderCircle,
 } from 'lucide-react'
+import { groupImports, readGroups, resolveAssets, isScript } from './materials'
+import { join } from './sequence'
 import { type Track, openDocument } from './project'
-import { type Token, type History, tokenize } from './edl'
+import { initial, type Token, type History, tokenize } from './edl'
 import { tr, language, type Language } from './i18n'
 import { type LocalModel, modelMB, isModelCached } from './localModel'
 import { recognitionText } from './recognitionText'
 import { diskAvailable, movieAdvice, useVideoCheck } from './videoCheck'
+import { transcribeLocal, preferredDevice, rememberDevice, type DeviceChoice } from './localAsr'
+import { inspectGaps, parseCaptions, isCaptionFile } from './intake'
 import { partialTokens } from './partial'
 import { Modal } from './Modal'
 import demoWords from './demo.json'
 import demoEnglish from './demo-en.json'
 export type Project = {
   track: Track
+  extras?: Track[]
   tokens: Token[]
   history?: History
   draftId?: string
@@ -36,6 +41,14 @@ export type Project = {
 }
 export type DialogName =
   | 'guard'
+  | 'append'
+  | 'arrange'
+  | 'repair'
+  | 'trim'
+  | 'wave'
+  | 'terms'
+  | 'voices'
+  | 'highlights'
   | 'import'
   | 'export'
   | 'key'
@@ -50,17 +63,35 @@ export type DialogName =
   | 'continue'
   | 'rough'
 const KEY = 'wordcut:gemini-key'
+// Keep previously opted-in settings compatible. New keys are scoped to a
+// single tab until the user chooses device storage in the key dialog.
+function remembered() {
+  try {
+    return !!localStorage.getItem(KEY)
+  } catch {
+    return false
+  }
+}
 export const readKey = () => {
   try {
-    return localStorage.getItem(KEY) || ''
+    return sessionStorage.getItem(KEY) || localStorage.getItem(KEY) || ''
   } catch {
     return ''
   }
 }
-export function storeKey(value: string) {
+export function storeKey(value: string, remember = remembered()) {
   try {
-    if (value) localStorage.setItem(KEY, value.trim())
-    else localStorage.removeItem(KEY)
+    const text = value.trim()
+    if (!text) {
+      sessionStorage.removeItem(KEY)
+      localStorage.removeItem(KEY)
+    } else if (remember) {
+      localStorage.setItem(KEY, text)
+      sessionStorage.removeItem(KEY)
+    } else {
+      sessionStorage.setItem(KEY, text)
+      if (remembered()) localStorage.removeItem(KEY)
+    }
   } catch {
     throw new Error(
       tr(
@@ -120,9 +151,10 @@ export function KeyInput({ value, change }: { value: string; change: (v: string)
 export function KeyDialog({ close, saved }: { close: () => void; saved: () => void }) {
   const [key, setKey] = useState(readKey)
   const [error, setError] = useState('')
+  const [persist, setPersist] = useState(remembered)
   function save(value: string) {
     try {
-      storeKey(value)
+      storeKey(value, persist)
       saved()
     } catch (e) {
       setError(message(e))
@@ -131,11 +163,15 @@ export function KeyDialog({ close, saved }: { close: () => void; saved: () => vo
   return (
     <Modal title={tr('API 密钥', 'API key')} close={close}>
       <KeyInput value={key} change={setKey} />
+      <label className="remember-key">
+        <input type="checkbox" checked={persist} onChange={(e) => setPersist(e.target.checked)} />
+        {tr('在这台设备上记住密钥', 'Remember on this device')}
+      </label>
       <p className="privacy">
         <LockKeyhole size={16} />
         {tr(
-          '密钥保存在此浏览器的 localStorage 中，只在你使用 Google 转写和 AI 功能时发送给 Google。请在可信设备和站点上使用。',
-          'Your key stays in this browser’s localStorage and is sent to Google when you use transcription or AI tools. Only save keys on devices and sites you trust.',
+          '默认只在当前标签页使用。勾选后保存在此站点的本地存储中。仅在使用 Google 转写和 AI 功能时发送给 Google。只在可信设备和站点上使用。',
+          'Keys stay in this tab by default. If you opt in, this site remembers the key in local storage. Only Google transcription and AI tools send it to Google. Use a trusted device and site.',
         )}
       </p>
       <ErrorNote error={error} />
@@ -241,6 +277,10 @@ export function Help({ close }: { close: () => void }) {
     [tr('撤销', 'Undo'), mod + ' + Z'],
     [tr('重做', 'Redo'), mod + ' + Shift + Z'],
     [tr('查找文稿', 'Find text'), mod + ' + F'],
+    [tr('剪切或复制片段', 'Cut or copy clip'), mod + ' + X / C'],
+    [tr('在选区前粘贴片段', 'Paste clip before selection'), mod + ' + V'],
+    [tr('在选区后粘贴片段', 'Paste clip after selection'), mod + ' + Shift + V'],
+    [tr('移动段落（重排窗口）', 'Move in the paragraph list'), 'Alt + ↑ / ↓'],
     [tr('全选文稿', 'Select all'), mod + ' + A'],
     [tr('扩展选区', 'Extend selection'), 'Shift + ← / →'],
     [tr('后退 / 前进 5 秒', 'Skip 5 seconds'), '← / →'],
@@ -250,8 +290,8 @@ export function Help({ close }: { close: () => void }) {
     <Modal title={tr('操作与快捷键', 'Keyboard shortcuts')} close={close}>
       <p className="lede">
         {tr(
-          '点词或时间戳定位。拖选文字和停顿，按退格键剪去或恢复。点说话人姓名可改名。下方波形对应原始音轨。',
-          'Click a word or a timestamp to seek. Drag across words and pauses, then press Backspace to cut or restore. Click a speaker to rename them. The waveform follows source time.',
+          '点词定位，像改文档一样拖选、剪切或复制。退格键可剪去和恢复原话，校正文字只改文稿。点说话人姓名可改名。波形按当前素材顺序显示。',
+          'Select words to cut or copy their media. Backspace removes or restores the selection. Correct word only changes the text. Click a speaker to rename them. The waveform follows the current source order.',
         )}
       </p>
       <div className="shortcuts">
@@ -262,11 +302,20 @@ export function Help({ close }: { close: () => void }) {
           </div>
         ))}
       </div>
+      <p className="privacy">
+        {tr(
+          '换浏览器或站点前，请先导出 JSON 工程并保留全部原片。草稿只在当前浏览器和站点可用。',
+          'Before switching browsers or sites, export a JSON project and keep all original files. Drafts stay in this browser and site.',
+        )}
+      </p>
       <div className="help-footer">
+        <a className="link" href="https://github.com/zzgtylor/WordCut" target="_blank" rel="noreferrer">
+          GitHub <ExternalLink size={13} />
+        </a>
         <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
           {tr('开源许可', 'Licenses')}
         </a>
-        <span>WordCut · v0.4.2</span>
+        <span>WordCut · {tr('工作室预览版', 'Studio preview')}</span>
       </div>
     </Modal>
   )
@@ -291,7 +340,6 @@ export function saveAs(blob: Blob, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 export const safeName = (s: string) => s.replace(/[\\/:*?"<>|]/g, '-').slice(0, 120) || 'WordCut'
-const isJson = (f: File) => /\.json$/i.test(f.name)
 export function ImportDialog({
   close,
   files,
@@ -305,16 +353,17 @@ export function ImportDialog({
   hasEdits: boolean
   current?: Track
 }) {
-  const [media, setMedia] = useState<File | undefined>(files.find((f) => !isJson(f)))
-  const [data, setData] = useState<File | undefined>(files.find(isJson))
+  const [recordings, setRecordings] = useState(() => files.filter((f) => !isScript(f)))
+  const [scripts, setScripts] = useState(() => files.filter(isScript))
+  const media = recordings[0],
+    data = scripts[0]
   const [mode, setMode] = useState<'device' | 'gemini' | 'json'>(data ? 'json' : 'device')
   const [spoken, setSpoken] = useState<'auto' | 'zh' | 'en'>('auto')
   const [model, setModel] = useState<LocalModel>('base')
+  const [device, setDevice] = useState(preferredDevice)
   const [cached, setCached] = useState<LocalModel>()
   const { check, loading: checking, failed } = useVideoCheck(media)
-  const estimate = check
-    ? movieAdvice(check.video, check.seconds, diskAvailable(), check.codecs)
-    : undefined
+  const estimate = check ? movieAdvice(check.video, check.seconds, diskAvailable(), check.codecs) : undefined
   useEffect(() => {
     let active = true
     void isModelCached(model).then((hit) => {
@@ -336,11 +385,11 @@ export function ImportDialog({
   function accept(list: File[]) {
     if (ab.current) return
     setError('')
-    const audio = list.find((f) => !isJson(f)),
-      doc = list.find(isJson)
-    if (audio) setMedia(audio)
-    if (doc) {
-      setData(doc)
+    const audio = list.filter((f) => !isScript(f)),
+      docs = list.filter(isScript)
+    if (audio.length) setRecordings(audio)
+    if (docs.length) {
+      setScripts(docs)
       setMode('json')
     }
   }
@@ -354,6 +403,8 @@ export function ImportDialog({
     const controller = (ab.current = new AbortController()),
       signal = controller.signal
     let track: Track | undefined
+    let extras: Track[] = []
+    const existing = current?.assets ?? (current ? [current] : [])
     let used = false
     const progress = (s: string) => {
       if (!signal.aborted) setStatus(s)
@@ -375,10 +426,54 @@ export function ImportDialog({
       }
       const { makeTrack, transcriptionAudio } = await import('./media')
       signal.throwIfAborted()
+      if (mode === 'gemini' && recordings.length > 1)
+        throw new Error(
+          tr(
+            '云端转写每次选择一份素材，多素材请用本地转写。',
+            'Choose one file for cloud transcription or use local mode for multiple recordings.',
+          ),
+        )
+      if ((mode === 'device' && recordings.length > 1) || (mode === 'json' && scripts.length > 1)) {
+        const batch = groupImports(mode === 'device' ? recordings : recordings.concat(scripts))
+        const result = await readGroups(
+          batch,
+          0,
+          signal,
+          progress,
+          mode === 'device' ? { language: spoken, model } : undefined,
+        )
+        track = result.sources[0]
+        extras = result.sources.slice(1)
+        const combined = join(result.clips)
+        commit({
+          track,
+          extras,
+          tokens: combined.tokens,
+          history: { ...initial(combined.tokens), sequence: combined.sequence },
+          unsaved: true,
+          previewRough: mode === 'device' && rough,
+        })
+        return
+      }
       if (mode === 'json' && data) {
-        const doc = JSON.parse(await data.text())
-        if (media) track = await makeTrack(media, false, signal, progress)
-        else if (current && (doc?.audio?.sha256 === current.hash || Array.isArray(doc))) track = current
+        const captions = isCaptionFile(data)
+        const raw = await data.text()
+        const doc = captions ? undefined : JSON.parse(raw)
+        if (doc?.format === 'wordcut-edl' && doc.version === 5) {
+          progress(tr('正在按内容匹配原片…', 'Matching original media…'))
+          const linked = await resolveAssets(doc.assets, recordings, existing, signal)
+          track = linked[0]
+          extras = linked.slice(1)
+        } else if (recordings.length > 1) {
+          throw new Error(
+            tr(
+              '请为每份素材选择同名文稿，或改用本地转写。',
+              'Match each recording with its own script or use local transcription.',
+            ),
+          )
+        } else if (media) track = await makeTrack(media, false, signal, progress)
+        else if (current && (captions || doc?.audio?.sha256 === current.hash || Array.isArray(doc)))
+          track = existing[0]
         else if (['demo.mp3', 'demo-en.mp3'].includes(doc?.audio?.name))
           track = (await loadDemo(doc.audio.name === 'demo-en.mp3' ? 'en' : 'zh', signal)).track
         if (!track)
@@ -388,19 +483,32 @@ export function ImportDialog({
               'Choose the matching source audio or video along with this project.',
             ),
           )
-        const opened = openDocument(doc, track)
+        const opened = openDocument(captions ? parseCaptions(raw, track.duration) : doc, track, extras)
+        if (captions)
+          warnings.push(
+            tr(
+              '已按字幕整句导入，可选中一句重新转写以获得词级时间。',
+              'Imported whole cues. Retranscribe a cue for word-level timing.',
+            ),
+          )
         commit({
           track: { ...track, title: opened.title, partial: opened.partial },
-          tokens: opened.tokens,
+          ...(opened.sequence
+            ? { extras, history: { ...initial(opened.tokens), sequence: opened.sequence } }
+            : {}),
+          tokens:
+            captions || Array.isArray(doc)
+              ? await inspectGaps(opened.tokens, track.buffer, signal)
+              : opened.tokens,
           unsaved: true,
         })
       } else if (media && mode === 'device') {
         track = await makeTrack(media, false, signal, progress, undefined, trial)
         const seconds = trial && track.duration > 60 ? 60 : undefined
-        const { transcribeLocal } = await import('./localAsr')
         signal.throwIfAborted()
         const raw = await transcribeLocal(track.buffer, {
           signal,
+          device,
           language: spoken,
           model,
           mediaHash: track.pendingHash ?? track.hash,
@@ -412,7 +520,12 @@ export function ImportDialog({
         const tokens = seconds
           ? partialTokens(words, track.duration, seconds)
           : tokenize(words, track.duration)
-        commit({ track, tokens, unsaved: true, previewRough: rough })
+        commit({
+          track,
+          tokens: await inspectGaps(tokens, track.buffer, signal),
+          unsaved: true,
+          previewRough: rough,
+        })
       } else if (media && key.trim() && mode === 'gemini') {
         storeKey(key)
         track = await makeTrack(media, false, signal, progress)
@@ -420,14 +533,20 @@ export function ImportDialog({
         signal.throwIfAborted()
         const { transcribe } = await import('./gemini')
         const words = await transcribe(file, key, progress, signal, track.duration, (s) => warnings.push(s))
-        commit({ track, tokens: tokenize(words, track.duration), unsaved: true, previewRough: rough })
+        commit({
+          track,
+          tokens: await inspectGaps(tokenize(words, track.duration), track.buffer, signal),
+          unsaved: true,
+          previewRough: rough,
+        })
       }
     } catch (e) {
       if (!signal.aborted) setError([message(e), ...warnings].join(' '))
     } finally {
       if (!used) {
         controller.abort()
-        if (track && track !== current) track.buffer.dispose?.()
+        for (const candidate of new Set([track, ...extras]))
+          if (candidate && !existing.includes(candidate)) candidate.buffer.dispose?.()
       }
       if (ab.current === controller) {
         ab.current = null
@@ -487,7 +606,11 @@ export function ImportDialog({
         >
           {media ? <Music2 size={25} /> : <Upload size={25} />}
           <strong>
-            {media ? media.name : tr('拖入文件，或点击选择', 'Drop a file or click to browse')}
+            {recordings.length > 1
+              ? tr(recordings.length + ' 份素材', recordings.length + ' recordings')
+              : media
+                ? media.name
+                : tr('拖入文件，或点击选择', 'Drop a file or click to browse')}
           </strong>
           <small>
             {media
@@ -499,6 +622,7 @@ export function ImportDialog({
           hidden
           type="file"
           accept="audio/*,video/mp4,video/quicktime,.mp4,.mov,.wav,.m4a,.flac,.mp3,.ogg,.aac,.webm,.opus"
+          multiple
           ref={sound}
           onChange={(e) => {
             accept([...(e.target.files || [])])
@@ -508,7 +632,8 @@ export function ImportDialog({
         <input
           hidden
           type="file"
-          accept=".json,application/json"
+          accept=".json,application/json,.srt,.vtt,text/vtt,application/x-subrip"
+          multiple
           ref={json}
           onChange={(e) => {
             accept([...(e.target.files || [])])
@@ -570,6 +695,22 @@ export function ImportDialog({
                   <option value="en">{tr('英语', 'English')}</option>
                 </select>
               </label>
+              <label>
+                {tr('运行模式', 'Processing mode')}
+                <select
+                  aria-label={tr('运行模式', 'Processing mode')}
+                  value={device}
+                  disabled={!!status}
+                  onChange={(e) => {
+                    const value = e.target.value as DeviceChoice
+                    setDevice(value)
+                    rememberDevice(value)
+                  }}
+                >
+                  <option value="cpu">{tr('CPU 兼容 · 推荐', 'CPU compatibility · Recommended')}</option>
+                  <option value="auto">{tr('尝试 WebGPU · 失败转 CPU', 'Try WebGPU · CPU fallback')}</option>
+                </select>
+              </label>
             </div>
             <p className="privacy">
               <LockKeyhole size={16} />
@@ -586,7 +727,14 @@ export function ImportDialog({
                     'Base 优先保证准确度，速度较慢。请复核人名和专业词。',
                     'Base favors accuracy over speed. Check names and technical terms. ',
                   )}
-                {tr('逐词时间为估计值。', 'Word timings are approximate.')}
+                {tr('逐词时间为估计值。', 'Word timings are approximate.')}{' '}
+                <button
+                  className="link subtitle-link"
+                  disabled={!!status}
+                  onClick={() => json.current?.click()}
+                >
+                  {tr('已有字幕？选择 SRT / VTT', 'Have subtitles? Choose SRT / VTT')}
+                </button>
               </span>
             </p>
           </>
@@ -594,13 +742,15 @@ export function ImportDialog({
           <>
             <button className="choose" disabled={!!status} onClick={() => json.current?.click()}>
               <FileJson size={19} />
-              {data ? data.name : tr('选择 EDL 项目或逐词 JSON 文件', 'Choose an EDL or timestamped JSON')}
+              {data
+                ? data.name
+                : tr('选择项目、逐词 JSON 或 SRT / VTT 字幕', 'Choose a project, timed JSON or SRT / VTT')}
               <ChevronRight size={16} />
             </button>
             <p className="privacy">
               {tr(
-                '只在本机读取。选择原始媒体和对应的 JSON，或直接用当前录音。支持按词排列的数组，每项包含 text、start、end，时间单位为秒。',
-                'Everything stays local. Choose the original media and its JSON, or use the current recording. Word arrays with text, start and end in seconds are supported.',
+                '只在本机读取。选择原片和对应文稿，或使用当前录音。SRT / VTT 按整句剪辑，逐词 JSON 使用秒级 text、start 和 end 字段。',
+                'Everything stays local. Use original media or the current recording. SRT / VTT edits whole cues. Timed JSON uses text, start and end in seconds.',
               )}
             </p>
           </>
@@ -610,8 +760,8 @@ export function ImportDialog({
             <p className="privacy">
               <LockKeyhole size={16} />
               {tr(
-                '密钥保存在此浏览器。确认转写后，音轨直传 Google，视频画面留在本地。可能计费，免费层数据可能用于改进产品。结束后会请求删除远端文件。',
-                'Your key stays in this browser. Transcription sends the audio track to Google. Video frames stay local. Charges may apply and free-tier data may be used to improve products. WordCut requests file deletion afterwards.',
+                '新密钥默认只在当前标签页使用。确认转写后，音轨直传 Google，视频画面留在本地。可能计费，免费层数据可能用于改进产品。结束后会请求删除远端文件。',
+                'New keys stay in this tab by default. Transcription sends the audio track to Google. Video frames stay local. Charges may apply and free-tier data may be used to improve products. WordCut requests file deletion afterwards.',
               )}
             </p>
           </>
@@ -668,7 +818,7 @@ export function ImportDialog({
               {tr('英文示例', 'EN demo')}
             </button>
           </div>
-          {mode === 'device' && (
+          {mode === 'device' && recordings.length <= 1 && (
             <button
               className="btn"
               disabled={!media}

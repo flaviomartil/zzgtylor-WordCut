@@ -182,3 +182,13 @@
     padding-block: 18px;
   }
 }
+
+.words .token.audible:not(.selected):not(.deleted) {
+  color: #85420b;
+  background: #fff1cc;
+  box-shadow: inset 0 0 0 1px #f4cd82;
+}
+.local-engine label select {
+  max-width: 100%;
+  min-width: 0;
+}
