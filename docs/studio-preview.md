@@ -13,6 +13,21 @@
 3. 点「重排段落」，把末段拖到开头，或聚焦拖动手柄后按 Alt + ↑ / ↓。确认后试听。选一句按 ⌘ / Ctrl + C，再点击目标词，按 ⌘ / Ctrl + V 粘到它前面，按 ⌘ / Ctrl + Shift + V 粘到后面。
 4. 点「导出 → MP4」，勾选烧录字幕，预览后导出。需要观众自由开关字幕时，保留干净视频，另外导出 SRT 或 WebVTT。需要以后继续剪时，另存 JSON 和全部原片。
 
+### 用中文字幕剪掉一次重说
+
+把 [30 秒英文样片](../public/examples/before.mp4) 和 [中文字幕](../public/examples/before.zh.srt) 保存到本机，一起拖进字剪，点「打开项目」。字幕按句对齐，原声仍是英语。
+
+选中 Sam 的前两句「嗯，我上周五发现一家面包店。等等，我重说。」按退格键，再听一次。现在 Sam 直接从「去年春天」开始讲。只做这一次删除，导出的 MP4 约 25 秒，SRT 从 11 条变成 9 条。
+
+![选中 Sam 说错的第一遍和重说提示，波形同步高亮](./images/select-transcript-zh.png)
+
+<details>
+<summary>查看剪后画面和波形</summary>
+
+![两句口误被划掉，时间线上相应片段变灰，剪辑统计显示剪去约 4.9 秒](./images/cut-transcript-zh.png)
+
+</details>
+
 ### 十二个工具
 
 | 入口 | 操作和边界 |
@@ -37,7 +52,8 @@
 ### 保存和交付
 
 - 一小时以上的单个素材使用 24 kHz 单声道试听。导出窗口列出最终音频采样率和声道数。适用的单声道或双声道长素材会默认勾选「从原片重新读取音频」，可取消勾选以使用试听混音。原片重读保留立体声，按当前工程支持的采样率输出，最高 48 kHz。多声道原始分轨可通过 XML 回链。
-- 新密钥默认只在当前标签页使用。在「API 密钥」中勾选「在这台设备上记住密钥」后才会跨会话保留。旧版的已保存设置继续生效，可用「清除密钥」删除。在帮助窗口可以打开项目 GitHub 仓库。
+- 新密钥默认只在当前标签页使用。在「API 密钥」中勾选「在这台设备上记住密钥」后才会跨会话保留。旧版的已保存设置继续生效，可用「清除密钥」删除。
+- 点顶部「导入」左侧的 GitHub 图标，可在新标签页打开[项目仓库](https://github.com/zzgtylor/WordCut)。快捷键帮助中也保留了这个入口。
 
 - 试剪模式的尾段会保留在导出媒体中。请先完成续转和原片校验，再使用需要改变段落顺序的工具。校正文字不会生成新的声音。
 - 多素材项目的示例配对为 `A.mp4`、`A.srt`、`B.wav`、`B.vtt`。编辑器按文件名配对。打开 v5 备份时使用内容哈希匹配，可以重新选择改名后的原片。JSON 包含已删文字和剪辑决定，不包含媒体或 API 密钥。请将备份视为私人文件。
@@ -56,6 +72,8 @@
 2. Select the false start from “Well” through “start over.” Press Backspace. Choose **Fine trim** to loop the join and adjust either side. To restore a deletion, turn on **Show cuts**, select it and press Backspace again.
 3. Open **Arrange** and drag the last paragraph to the top. You can also focus the handle and press Alt + ↑ / ↓. Confirm the order and listen. Select a sentence and press ⌘ / Ctrl + C. Click a destination and press ⌘ / Ctrl + V to paste before it, or ⌘ / Ctrl + Shift + V to paste after it.
 4. Choose **Export → MP4**, turn on **Burn captions into MP4**, preview the style and export. For toggleable subtitles, export a clean MP4 and a separate SRT or VTT. Keep a JSON backup and all originals for further editing.
+
+To try the same edit using translated captions, import [before.mp4](../public/examples/before.mp4) with [before.zh.srt](../public/examples/before.zh.srt). The audio stays in English. Select [Sam’s first two cues](./images/select-transcript-zh.png) and press Backspace. With only [this cut](./images/cut-transcript-zh.png), the exported video runs about 25 seconds and the SRT contains 9 cues instead of 11.
 
 ### Tools at a glance
 
@@ -81,7 +99,8 @@ Seek near an unwanted sound and choose **Waveform cut** in the player. Select th
 ### Keep the project editable
 
 - Individual recordings of an hour or more use a 24 kHz mono preview. Export shows the output rate and channel count. Where available, **Render from original audio** is enabled for mono and stereo sources. It restores stereo and uses a supported output rate up to 48 kHz. Uncheck it to keep the preview mix. Use XML for multichannel originals.
-- New keys use the current tab by default. In **API key**, opt into **Remember on this device** if you want the key to persist. Older remembered keys remain available until removed. Open keyboard help to find the GitHub repository.
+- New keys use the current tab by default. In **API key**, opt into **Remember on this device** if you want the key to persist. Older remembered keys remain available until removed.
+- The GitHub icon next to **Import** opens the [repository](https://github.com/zzgtylor/WordCut) in a new tab. The same link is available in keyboard help.
 
 - Finish a first-minute preview and source verification before rearranging clips. The untranscribed tail remains in media exports. Correcting a word leaves the sound unchanged.
 - Pair files by stem, such as `A.mp4`, `A.srt`, `B.wav` and `B.vtt`. When reopening v5 JSON, WordCut matches originals by hash even if their names changed. A backup includes deletions, timing and edits. Media and keys stay separate. Treat the backup as private.

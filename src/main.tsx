@@ -38,6 +38,7 @@ import { defaultFillers, initial, edit, buildPlan, lastBefore, needsGapReview, f
 import {
   KeyDialog,
   Help,
+  RepositoryLink,
   Rename,
   ImportDialog,
   readKey,
@@ -644,6 +645,7 @@ function Editor({
             <KeyRound size={17} />
             <span>{tr('API 密钥', 'API key')}</span>
           </button>
+          <RepositoryLink inHeader />
           <i className="sep" />
           <button className="btn" aria-label={tr('导入', 'Import')} onClick={() => open('import')}>
             <Upload size={17} />

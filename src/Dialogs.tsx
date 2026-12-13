@@ -13,6 +13,7 @@ import {
   CircleAlert,
   ChevronRight,
   ExternalLink,
+  Github,
   Headphones,
   LoaderCircle,
 } from 'lucide-react'
@@ -269,6 +270,24 @@ export function Rename({
     </Modal>
   )
 }
+export function RepositoryLink({ inHeader = false }: { inHeader?: boolean }) {
+  const label = tr('GitHub 项目仓库（在新标签页打开）', 'WordCut on GitHub (opens in a new tab)')
+  return (
+    <a
+      className={inHeader ? 'text-btn repo-link' : 'link'}
+      href="https://github.com/zzgtylor/WordCut"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={label}
+      title={label}
+    >
+      {inHeader && <Github size={18} aria-hidden="true" />}
+      <span>GitHub</span>
+      {!inHeader && <ExternalLink size={13} aria-hidden="true" />}
+    </a>
+  )
+}
+
 export function Help({ close }: { close: () => void }) {
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
   const shortcuts = [
@@ -309,9 +328,7 @@ export function Help({ close }: { close: () => void }) {
         )}
       </p>
       <div className="help-footer">
-        <a className="link" href="https://github.com/zzgtylor/WordCut" target="_blank" rel="noreferrer">
-          GitHub <ExternalLink size={13} />
-        </a>
+        <RepositoryLink />
         <a className="link" href="./NOTICE.txt" target="_blank" rel="noreferrer">
           {tr('开源许可', 'Licenses')}
         </a>
