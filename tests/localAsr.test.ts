@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { transcribeLocal, type AsrRequest, type AsrResponse } from '../src/localAsr'
+import { buildPlan, edit, gapStatus, initial, tokenize, type Word } from '../src/edl'
 import {
   alignedWords,
   mergeWindow,
@@ -102,6 +103,94 @@ test('two overlapping Whisper calls keep one common word despite timestamp shift
     out.map((w) => w.text),
     ['Before', 'Wait,', 'wait', 'right', 'next'],
   )
+})
+
+test('a shifted negation survives the boundary and neither edit tool can trim its other timing', () => {
+  const [first, second] = windows(0, 42)
+  const out = alignedWords(
+    [
+      { text: '应该', timestamp: [18.7, 19] },
+      { text: '不是', timestamp: [20.1, 20.4] },
+    ],
+    first,
+    'A',
+  )
+  const next = alignedWords(
+    [
+      { text: '不是', timestamp: [1.6, 1.9] },
+      { text: '去', timestamp: [3, 3.3] },
+    ],
+    second,
+    'A',
+  )
+  mergeWindow(out, next, second.from)
+  assert.equal(out.map((w) => w.text).join(''), '应该不是去')
+  const tokens = tokenize(out, 42)
+  const gap = tokens.findIndex((t) => t.start === 19)
+  assert.equal(gapStatus(tokens[gap], 0.8, 0.3), 'review')
+  const all = tokens.map((_, i) => i)
+  const h = initial(tokens)
+  for (const result of [
+    edit(h, { type: 'shorten', indices: all, threshold: 0.8, keep: 0.3 }),
+    edit(h, { type: 'rough', indices: [], gaps: all, threshold: 0.8, keep: 0.3 }),
+  ]) {
+    assert.deepEqual(buildPlan(result.tokens, 42).cuts, [])
+  }
+})
+
+test('one-sided speech survives an empty pass and disputed gaps do not block normal pauses', () => {
+  const word = (text: string, start: number) => ({ text, start, end: start + 0.2, speaker: 'A' })
+  const left: Word[] = [word('first', 18.8), word('only', 20.1)]
+  mergeWindow(left, [], 20)
+  assert.equal(left.at(-1)?.text, 'only')
+  const out: Word[] = [word('first', 18.8)]
+  mergeWindow(out, [word('uncertain', 19.5), word('next', 21), word('last', 23)], 20)
+  const tokens = tokenize(out, 42)
+  const status = (start: number) =>
+    gapStatus(
+      tokens.find((t) => t.start === start)!,
+      0.8,
+      0.3,
+    )
+  assert.equal(status(19), 'review')
+  assert.equal(status(21.2), 'ready')
+})
+
+test('an earlier first estimate does not duplicate the word or expose the later estimate to a cut', () => {
+  const out: Word[] = [{ text: 'Wait,', start: 19.6, end: 19.9, speaker: 'A' }]
+  mergeWindow(
+    out,
+    [
+      { text: 'wait', start: 20.1, end: 20.4, speaker: 'A' },
+      { text: 'here', start: 21, end: 21.3, speaker: 'A' },
+    ],
+    20,
+  )
+  assert.deepEqual(
+    out.map((w) => w.text),
+    ['Wait,', 'here'],
+  )
+  const tokens = tokenize(out, 42)
+  const gap = tokens.find((t) => t.start === 19.9)!
+  assert.equal(gapStatus(gap, 0.8, 0.3), 'review')
+})
+
+test('the clipped start of a conflicting word is still evidence against silence', () => {
+  const out: Word[] = [
+    { text: 'first', start: 19, end: 19.9, speaker: 'A' },
+    { text: 'join', start: 20.75, end: 20.85, speaker: 'A' },
+  ]
+  mergeWindow(
+    out,
+    [
+      { text: 'join', start: 19.8, end: 19.9, speaker: 'A' },
+      { text: 'next', start: 20.1, end: 21.1, speaker: 'A' },
+    ],
+    20,
+  )
+  assert.equal(out.at(-1)?.start, 20.85)
+  const gap = tokenize(out, 42).find((t) => t.start === 19.9)!
+  assert.equal(gapStatus(gap, 0.8, 0.3), 'review')
 })
 
 function simulate(t: TestContext, respond: (message: AsrRequest, reply: (v: AsrResponse) => void) => void) {
@@ -240,4 +329,97 @@ test('long active tails warrant a retry but silence and short gaps do not', () =
   samples.fill(0.05, 8 * 16000, 10 * 16000)
   assert.ok(activeTail(samples, [word, { text: 'padded', timestamp: [25, 25] }]))
   assert.equal(activeTail(samples, [word, { text: 'final', timestamp: [9, 10] }]), false)
+})
+
+test('CPU compatibility never probes a GPU, even on the first window', async (t) => {
+  const routes: boolean[] = []
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      routes.push(msg.tryGpu)
+      reply({ type: 'loading', device: msg.tryGpu ? 'webgpu' : 'wasm', bytes: 1 })
+      reply({ type: 'result', chunks: [] })
+    } else reply({ type: 'result', chunks: [{ text: 'Hello', timestamp: [0, 1] }] })
+  })
+  const words = await transcribeLocal(source(2), { device: 'cpu' })
+  assert.deepEqual(routes, [false])
+  assert.equal(words[0].text, 'Hello')
+})
+test('a corrupt GPU decoding retries on CPU without accepting its language or duplicating text', async (t) => {
+  let gpu = false
+  const state = simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      gpu = msg.tryGpu
+      if (!gpu) assert.equal(msg.detectedLanguage, undefined)
+      reply({ type: 'loading', device: gpu ? 'webgpu' : 'wasm', bytes: 1 })
+      reply({ type: 'result', chunks: [] })
+    } else
+      reply({
+        type: 'result',
+        detectedLanguage: gpu ? 'ru' : 'en',
+        chunks: [
+          {
+            text: gpu
+              ? 'ойained今天的 lazarưởng לkunnehuhوحarbeiten palabra那就 relacion A'
+              : 'WordCut 你好',
+            timestamp: [0, 2],
+          },
+        ],
+      })
+  })
+  const result = await transcribeLocal(source(3), { device: 'auto' })
+  assert.deepEqual(
+    result.map((w) => w.text),
+    ['WordCut 你好'],
+  )
+  assert.equal(state.closed, 2)
+})
+test('a persistent corrupt decode cannot silently become a usable transcript', async (t) => {
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') reply({ type: 'result', chunks: [] })
+    else reply({ type: 'result', chunks: [{ text: 'abc'.repeat(14), timestamp: [0, 1] }] })
+  })
+  await assert.rejects(transcribeLocal(source(2), { device: 'cpu' }), /异常|unreliable/i)
+})
+
+test('local recognition reports the running segment, real backend and time without inventing a percentage', async (t) => {
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') {
+      reply({ type: 'loading', device: 'wasm', bytes: 1 })
+      return reply({ type: 'result', chunks: [] })
+    }
+    reply({ type: 'result', chunks: [{ text: 'Hello', timestamp: [1, 2] }] })
+  })
+  const log: string[] = []
+  await transcribeLocal(source(44), { device: 'cpu', onProgress: (s) => log.push(s) })
+  assert.ok(
+    log.some((s) => s.includes('CPU') && s.includes('WASM') && s.includes('1/2') && s.includes('0%')),
+  )
+  assert.ok(log.some((s) => s.includes('2/2')))
+  assert.ok(log.at(-1)?.includes('100%'))
+})
+
+test('the local ETA counts down during each window and expires instead of growing while waiting', async (t) => {
+  let now = 1000
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let runs = 0
+  simulate(t, (msg, reply) => {
+    if (msg.type === 'load') return reply({ type: 'result', chunks: [] })
+    runs++
+    if (runs === 1) now += 3000
+    else
+      for (let i = 0; i < 4; i++) {
+        now += 1000
+        t.mock.timers.tick(1000)
+      }
+    reply({ type: 'result', chunks: [{ text: 'Hello', timestamp: [3, 4] }] })
+  })
+  const log: string[] = []
+  await transcribeLocal(source(40), { device: 'cpu', onProgress: (s) => log.push(s) })
+  const second = log.filter((s) => s.includes('2/2'))
+  assert.deepEqual(
+    second.map((s) => Number(s.match(/(?:还需约 |~)(\d+)(?: 秒| s left)/)?.[1] ?? 0)),
+    [3, 2, 1, 0, 0],
+  )
+  assert.ok(second.every((s) => s.includes('50%')))
 })

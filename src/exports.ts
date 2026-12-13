@@ -1,11 +1,12 @@
+import { splitPlan } from './sequence'
 import { editedAt, needsSpace, type Plan, type Token } from './edl'
 import { tr } from './i18n'
 import type { Track } from './project'
 
 type Subtitle = 'srt' | 'vtt'
 type Timeline = 'fcpxml' | 'xml'
-type Options = { fps?: number; path?: string }
-type Cue = { speaker: string; text: string; start: number; end: number }
+type Options = { fps?: number; path?: string; paths?: string[] }
+export type Cue = { speaker: string; text: string; start: number; end: number }
 
 function clean(s: string) {
   // Remove invalid XML characters and prevent a forged extra cue via newlines.
@@ -43,14 +44,18 @@ function width(value: string) {
   return size
 }
 
-function cues(tokens: Token[], plan: Plan) {
+export function cues(tokens: Token[], plan: Plan) {
   const out: Cue[] = []
   const lastMs = Math.round(plan.total * 1000)
   const toMs = (time: number) => Math.max(0, Math.min(lastMs, Math.round(editedAt(plan, time) * 1000)))
   let current: Cue | undefined
   let columns = 0
   for (const t of tokens) {
-    if (t.deleted || t.kind !== 'word') continue
+    if (t.breakBefore) current = undefined
+    if (t.deleted || t.mediaOnly || t.kind !== 'word') {
+      if (t.mediaOnly) current = undefined
+      continue
+    }
     const body = clean(t.text)
     if (!body) continue
     const start = toMs(t.start)
@@ -62,7 +67,9 @@ function cues(tokens: Token[], plan: Plan) {
     // All gap tests are in the edited clock, including pauses shortened by the user.
     if (
       !current ||
+      t.breakBefore ||
       speaker !== current.speaker ||
+      start < current.end ||
       start - current.end >= 500 ||
       end - current.start > 6000 ||
       columns + space.length + size > 70
@@ -72,7 +79,7 @@ function cues(tokens: Token[], plan: Plan) {
       out.push(current)
     } else {
       current.text += space + body
-      current.end = end
+      current.end = Math.max(current.end, end)
       columns += size + space.length
     }
     if (/[。！？!?…\.]["'”’」』）》)]*$/u.test(body) || (columns >= 30 && /[，、,;；:：]$/u.test(body)))
@@ -181,46 +188,128 @@ export function frameEdits(plan: Plan, duration: number, rate: Rate) {
   return { sourceLength, length, segments }
 }
 
+// Immutable source order is not necessarily playback order. Snap cumulative
+// offsets, not each clip in isolation, including repeats of a whole file.
+export function sourceFrames(track: Track, plan: Plan, settings: { rate: Rate }) {
+  const { rate } = settings
+  if (!track.sequence || !track.assets) {
+    const { segments, length } = frameEdits(plan, track.duration, rate)
+    return { length, runs: segments.map((s) => ({ ...s, asset: 0 })) }
+  }
+  const frame = (s: number) => Math.round((s * rate.numerator) / rate.denominator)
+  const length = frame(plan.total)
+  const parts = splitPlan(track.sequence, plan)
+  if (!length || !parts.length) throw new Error(tr('请至少保留一帧。', 'Keep at least one frame.'))
+  const runs: (Segment & { asset: number })[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i],
+      offset = frame(p.offset)
+    const count = frame(parts[i + 1]?.offset ?? plan.total) - offset
+    if (count <= 0) continue
+    const asset = track.assets[p.asset],
+      range = asset.picture
+    const whollyInside = range && p.start >= range.start - 1e-7 && p.end <= range.end + 1e-7
+    const floor = whollyInside ? frame(range.start) : 0
+    const limit = whollyInside ? frame(range.end) : Math.max(1, frame(asset.duration))
+    // A whole source repeated on a fractional boundary can owe one more
+    // output frame than it has. Repeat its final valid frame explicitly.
+    // Genuine audio-only picture gaps remain visible to the XML check.
+    const source = Math.max(floor, Math.min(frame(p.start), limit - count))
+    const take = Math.min(count, Math.max(0, limit - source))
+    if (take) runs.push({ asset: p.asset, source, offset, length: take })
+    for (let n = take; n < count; n++)
+      runs.push({ asset: p.asset, source: Math.max(0, limit - 1), offset: offset + n, length: 1 })
+  }
+  return { length, runs }
+}
+
 function describe(track: Track, plan: Plan, options: Options) {
   const rate = rateFor(options.fps ?? track.video?.fps ?? 30)
-  const sound = track.audio ?? track.buffer
+  const fps = rate.numerator / rate.denominator
+  const { runs: segments, length } = sourceFrames(track, plan, { rate })
+  const assets = (track.assets ?? [track]).map((source, i) => {
+    const sound = source.audio ?? source.buffer
+    return {
+      id: 'r' + (i * 2 + 2),
+      file: 'file-' + (i + 1),
+      name: xml(source.name),
+      url: xml(mediaUrl(source.name, options.paths?.[i] ?? (i === 0 ? options.path : undefined))),
+      channels: sound.numberOfChannels,
+      hz: sound.sampleRate,
+      sourceLength: Math.max(1, Math.round(source.duration * fps)),
+      video: source.video,
+      picture: source.picture,
+    }
+  })
+  const used = [...new Set(segments.map((s) => s.asset))]
+  for (const s of segments) {
+    const source = assets[s.asset]
+    const range = source.picture
+    if (
+      s.source + s.length > source.sourceLength ||
+      (range &&
+        (s.source < Math.round(range.start * fps) || s.source + s.length > Math.round(range.end * fps)))
+    )
+      throw new Error(
+        tr(
+          '所选片段包含没有画面的音频，XML 无法补黑帧。请导出 MP4 或音频，或剪掉这些片段。',
+          'The edit includes audio without picture. XML cannot add black frames. Export MP4 or audio, or trim those sections.',
+        ),
+      )
+  }
   return {
     rate,
-    ...frameEdits(plan, track.duration, rate),
-    video: !!track.video,
+    segments,
+    length,
+    assets,
+    used,
+    video: used.some((i) => assets[i].video),
     width: track.video?.width ?? 1920,
     height: track.video?.height ?? 1080,
-    channels: sound.numberOfChannels,
-    hz: sound.sampleRate,
-    url: xml(mediaUrl(track.name, options.path)),
+    channels: Math.max(...used.map((i) => assets[i].channels)),
+    hz: Math.max(...used.map((i) => assets[i].hz)),
     title: xml(track.title),
-    name: xml(track.name),
   }
 }
 type Description = ReturnType<typeof describe>
 
-// https://developer.apple.com/documentation/professional-video-applications/describing-final-cut-pro-items-in-fcpxml
 function fcpxml(m: Description) {
   const time = (frames: number) => {
     const n = frames * m.rate.denominator,
       d = m.rate.numerator
     return n % d === 0 ? String(n / d) + 's' : n + '/' + d + 's'
   }
-  const format = m.video ? 'r1' : 'r3'
-  const clips = m.segments.map(
-    ({ offset, source, length }) =>
-      `        <asset-clip ref="r2" name="${m.name}" offset="${time(offset)}" start="${time(source)}" duration="${time(length)}" audioRole="dialogue"/>`,
-  )
+  const formats = [
+    `    <format id="r1" frameDuration="${time(1)}" width="${m.width}" height="${m.height}" fieldOrder="progressive"/>`,
+  ]
+  if (m.used.some((i) => !m.assets[i].video))
+    formats.push('    <format id="r3" name="FFFrameRateUndefined"/>')
+  const files = m.used.map((i) => {
+    const a = m.assets[i]
+    let format = a.video ? 'r1' : 'r3'
+    if (a.video && (a.video.width !== m.width || a.video.height !== m.height)) {
+      format = 'r' + (i * 2 + 5)
+      formats.push(
+        `    <format id="${format}" frameDuration="${time(1)}" width="${a.video.width}" height="${a.video.height}" fieldOrder="progressive"/>`,
+      )
+    }
+    return [
+      `    <asset id="${a.id}" name="${a.name}" start="0s" duration="${time(a.sourceLength)}" hasVideo="${Number(!!a.video)}" format="${format}" hasAudio="1" audioSources="1" audioChannels="${a.channels}" audioRate="${a.hz}">`,
+      `      <media-rep kind="original-media" src="${a.url}"/>`,
+      '    </asset>',
+    ].join('\n')
+  })
+  const clips = m.segments.map(({ asset, offset, source, length }) => {
+    const a = m.assets[asset]
+    return `        <asset-clip ref="${a.id}" name="${a.name}" offset="${time(offset)}" start="${time(source)}" duration="${time(length)}" audioRole="dialogue"/>`
+  })
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE fcpxml>',
     '<fcpxml version="1.10">',
     '  <resources>',
-    `    <format id="r1" frameDuration="${time(1)}" width="${m.width}" height="${m.height}" fieldOrder="progressive"/>`,
-    ...(m.video ? [] : ['    <format id="r3" name="FFFrameRateUndefined"/>']),
-    `    <asset id="r2" name="${m.name}" start="0s" duration="${time(m.sourceLength)}" hasVideo="${Number(m.video)}" format="${format}" hasAudio="1" audioSources="1" audioChannels="${m.channels}" audioRate="${m.hz}">`,
-    `      <media-rep kind="original-media" src="${m.url}"/>`,
-    '    </asset>',
+    ...formats,
+    ...files,
     '  </resources>',
     `  <project name="${m.title}">`,
     `    <sequence format="r1" duration="${time(m.length)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">`,
@@ -234,47 +323,62 @@ function fcpxml(m: Description) {
   ].join('\n')
 }
 
-// Premiere imports legacy FCP 7 XML, which is a different dialect from .fcpxml.
-// Keep all video/audio edit points linked and reference one shared media file.
+// Premiere imports legacy FCP 7 XML. Per-lane indices count only clips
+// present on the lane (a sound-only source has no picture clip to link).
 function xmeml(m: Description) {
   const ntsc = m.rate.denominator === 1001 ? 'TRUE' : 'FALSE'
   const rate = `<rate><timebase>${m.rate.base}</timebase><ntsc>${ntsc}</ntsc></rate>`
   const tc = `<timecode>${rate}<frame>0</frame><displayformat>NDF</displayformat></timecode>`
-  const video = `<samplecharacteristics>${rate}<width>${m.width}</width><height>${m.height}</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics>`
-  const audio = `<samplecharacteristics><depth>16</depth><samplerate>${m.hz}</samplerate></samplecharacteristics>`
-  const path = m.url.replace('file:///', 'file://localhost/')
-  const file = [
-    `<file id="file-1"><name>${m.name}</name><pathurl>${path}</pathurl>`,
-    `${rate}<duration>${m.sourceLength}</duration>${tc}<media>`,
-    m.video ? `<video>${video}</video>` : '',
-    `<audio>${audio}<channelcount>${m.channels}</channelcount></audio></media></file>`,
-  ].join('')
-  const sources = Array.from({ length: m.channels }, (_, i) => ({ kind: 'audio', index: i + 1 }))
-  if (m.video) sources.unshift({ kind: 'video', index: 1 })
-  function lane(n: number) {
-    const { kind, index } = sources[n]
-    const rows = m.segments.map((s, i) => {
-      const id = (k: number) => 'clipitem-' + (k * m.segments.length + i + 1)
-      const links =
-        sources.length === 1
-          ? []
-          : sources.map((src, k) => {
-              const pair = m.channels === 2 && src.kind === 'audio' ? '<groupindex>1</groupindex>' : ''
-              return `          <link><linkclipref>${id(k)}</linkclipref><mediatype>${src.kind}</mediatype><trackindex>${src.index}</trackindex><clipindex>${i + 1}</clipindex>${pair}</link>`
-            })
-      return [
-        `        <clipitem id="${id(n)}">`,
-        `          <name>${m.name}</name><enabled>TRUE</enabled><duration>${m.sourceLength}</duration>${rate}`,
-        `          <start>${s.offset}</start><end>${s.offset + s.length}</end><in>${s.source}</in><out>${s.source + s.length}</out>`,
-        '          ' + (n === 0 && i === 0 ? file : '<file id="file-1"/>'),
-        `          <sourcetrack><mediatype>${kind}</mediatype><trackindex>${index}</trackindex></sourcetrack>`,
-        ...links,
-        '        </clipitem>',
-      ].join('\n')
-    })
-    return ['      <track>', ...rows, '      </track>'].join('\n')
+  const video = (v: { width: number; height: number }) =>
+    `<samplecharacteristics>${rate}<width>${v.width}</width><height>${v.height}</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics>`
+  const audio = (hz: number) =>
+    `<samplecharacteristics><depth>16</depth><samplerate>${hz}</samplerate></samplecharacteristics>`
+  const emitted = new Set<string>()
+  function file(a: Description['assets'][number]) {
+    if (emitted.has(a.file)) return `<file id="${a.file}"/>`
+    emitted.add(a.file)
+    return [
+      `<file id="${a.file}"><name>${a.name}</name><pathurl>${a.url.replace('file:///', 'file://localhost/')}</pathurl>`,
+      `${rate}<duration>${a.sourceLength}</duration>${tc}<media>`,
+      a.video ? `<video>${video(a.video)}</video>` : '',
+      `<audio>${audio(a.hz)}<channelcount>${a.channels}</channelcount></audio></media></file>`,
+    ].join('')
   }
-  const tracks = sources.map((_, n) => lane(n))
+  const lanes = Array.from({ length: m.channels }, (_, i) => ({
+    kind: 'audio',
+    index: i + 1,
+    rows: [] as string[],
+  }))
+  if (m.video) lanes.unshift({ kind: 'video', index: 1, rows: [] })
+  m.segments.forEach((s, i) => {
+    const a = m.assets[s.asset]
+    const refs = lanes.flatMap((lane, k) =>
+      (lane.kind === 'video' ? !!a.video : lane.index <= a.channels)
+        ? [{ lane, id: 'clipitem-' + (k * m.segments.length + i + 1), ordinal: lane.rows.length + 1 }]
+        : [],
+    )
+    const links =
+      refs.length === 1
+        ? []
+        : refs.map(({ lane, id, ordinal }) => {
+            const pair = a.channels === 2 && lane.kind === 'audio' ? '<groupindex>1</groupindex>' : ''
+            return `          <link><linkclipref>${id}</linkclipref><mediatype>${lane.kind}</mediatype><trackindex>${lane.index}</trackindex><clipindex>${ordinal}</clipindex>${pair}</link>`
+          })
+    for (const { lane, id } of refs) {
+      lane.rows.push(
+        [
+          `        <clipitem id="${id}">`,
+          `          <name>${a.name}</name><enabled>TRUE</enabled><duration>${a.sourceLength}</duration>${rate}`,
+          `          <start>${s.offset}</start><end>${s.offset + s.length}</end><in>${s.source}</in><out>${s.source + s.length}</out>`,
+          '          ' + file(a),
+          `          <sourcetrack><mediatype>${lane.kind}</mediatype><trackindex>${lane.index}</trackindex></sourcetrack>`,
+          ...links,
+          '        </clipitem>',
+        ].join('\n'),
+      )
+    }
+  })
+  const tracks = lanes.map((l) => ['      <track>', ...l.rows, '      </track>'].join('\n'))
   const picture = m.video ? tracks.shift() : ''
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -283,8 +387,8 @@ function xmeml(m: Description) {
     '  <sequence id="sequence-1">',
     `    <name>${m.title}</name><duration>${m.length}</duration>${rate}${tc}`,
     '    <media>',
-    ...(picture ? [`    <video><format>${video}</format>`, picture, '    </video>'] : []),
-    `    <audio><format>${audio}</format>`,
+    ...(picture ? [`    <video><format>${video(m)}</format>`, picture, '    </video>'] : []),
+    `    <audio><format>${audio(m.hz)}</format>`,
     ...tracks,
     '    </audio>',
     '    </media>',

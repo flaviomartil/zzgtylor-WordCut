@@ -113,9 +113,7 @@ export function AiDialog({
                   await navigator.clipboard.writeText(cached)
                   setCopied(true)
                 } catch {
-                  setError(
-                    tr('无法复制，请在文本框里手动选择。', 'Select the text above to copy manually.'),
-                  )
+                  setError(tr('无法复制，请在文本框里手动选择。', 'Select the text above to copy manually.'))
                 }
               }}
             >
@@ -140,8 +138,8 @@ export function AiDialog({
           {!readKey() && <KeyInput value={key} change={setKey} />}
           <p className="privacy">
             {tr(
-              '只向 Google 发送保留文字和编号。原始媒体与已删内容不会发送。密钥保存在此浏览器，调用可能计费。',
-              'Only kept text and token IDs go to Google. Media and deleted words stay local. Your key is saved in this browser. API charges may apply.',
+              '只向 Google 发送保留文字和编号。原始媒体与已删内容不会发送。新密钥默认只在当前标签页使用，调用可能计费。',
+              'Only kept text and token IDs go to Google. Media and deleted words stay local. New keys stay in this tab by default. API charges may apply.',
             )}
           </p>
           <div className="actions">

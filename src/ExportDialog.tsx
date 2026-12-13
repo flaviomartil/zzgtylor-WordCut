@@ -1,4 +1,4 @@
-import { useRef, useState, useMemo } from 'react'
+import { Fragment, useRef, useState, useMemo } from 'react'
 import {
   AudioLines,
   Music,
@@ -17,7 +17,11 @@ import { Modal } from './Modal'
 import { ErrorNote, message, safeName, saveAs } from './Dialogs'
 import { projectData, type Track } from './project'
 import { transcript, fmt, type Plan, type Token } from './edl'
-import { timelineXml, captions, timelineRates } from './exports'
+import { CaptionOptions } from './CaptionOptions'
+import { defaultStyle } from './captionStyle'
+import { splitPlan } from './sequence'
+import { qualityFor, renderAudio } from './exportAudio'
+import { timelineXml, cues, captions, timelineRates } from './exports'
 import { videoSettings, DOWNLOAD_LIMIT_MB, AUDIO_BITRATE, type Resolution } from './videoSettings'
 import { diskAvailable, movieAdvice, useVideoCheck } from './videoCheck'
 import './videoExport.css'
@@ -46,18 +50,31 @@ export function ExportDialog({
   close: () => void
   done: (p: boolean) => void
   sample: boolean
-  openNotes: () => void
+  openNotes?: () => void
   backup?: boolean
 }) {
   const [kind, setKind] = useState(!backup && plan.total ? (track.video ? 'mp4' : 'wav') : 'json')
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [fps, setFps] = useState(nearest(track.video?.fps))
-  const { check, loading, failed } = useVideoCheck(track.video && track.file, track.video, track.duration)
+  const [burn, setBurn] = useState(false)
+  const [style, setStyle] = useState(defaultStyle)
+  const timed = useMemo(() => cues(tokens, plan), [tokens, plan])
+  const movieSource = track.sequence?.map((s) => track.assets?.[s.asset]).find((t) => t?.video) ?? track
+  const { check, loading, failed } = useVideoCheck(
+    track.video && movieSource.file,
+    track.video,
+    track.duration,
+  )
   const advice = track.video && movieAdvice(track.video, plan.total, diskAvailable(), check?.codecs)
   const [choice, setResolution] = useState<Resolution>()
   const resolution = choice ?? advice?.best?.value ?? 1080
-  const [path, setPath] = useState('')
+  const [paths, setPaths] = useState<string[]>([])
+  const xmlSources = useMemo(
+    () =>
+      track.sequence ? Array.from(new Set(splitPlan(track.sequence, plan).map((part) => part.asset))) : [0],
+    [track.sequence, plan],
+  )
   const ref = useRef<AbortController | null>(null)
   const busy = progress !== null
   const xml = kind === 'fcpxml' || kind === 'xml'
@@ -67,14 +84,26 @@ export function ExportDialog({
   const settings = movie && videoSettings(movie, resolution)
   const resolutions = advice?.rows ?? []
   const incompatible = !!movie && !!check && !check.codecs.includes(resolution)
+  const original = useMemo(() => qualityFor(track), [track])
+  const [restore, setRestore] = useState(true)
+  const quality = restore && original ? original : track.buffer
+  const channels = movie ? Math.min(2, quality.numberOfChannels) : quality.numberOfChannels
+  const [large, unsupportedMix] = useMemo(() => {
+    const used = track.sequence?.map((s) => track.assets?.[s.asset] ?? track) ?? [track]
+    return [
+      used.some((t) => t.duration >= 3600),
+      used.some((t) => t.duration >= 3600 && (t.audio?.numberOfChannels ?? 1) > 2),
+    ]
+  }, [track])
   const mb = settings
     ? ((settings.bitrate + AUDIO_BITRATE) * plan.total) / 8e6
     : kind === 'wav'
-      ? (plan.total * track.buffer.sampleRate * track.buffer.numberOfChannels * 2) / 1e6
+      ? (plan.total * quality.sampleRate * quality.numberOfChannels * 2) / 1e6
       : plan.total * 0.016
+  const riffOverflow = kind === 'wav' && mb * 1e6 + 68 > 0xffffffff
   const tooLarge = (audio || movie) && mb > DOWNLOAD_LIMIT_MB && !diskAvailable()
   const unavailable =
-    tooLarge || incompatible || (movie && loading) || (kind === 'json' && !!track.pendingHash)
+    riffOverflow || tooLarge || incompatible || (movie && loading) || (kind === 'json' && !!track.pendingHash)
   const groups = [
     ...(track.video ? [['mp4', Video, 'MP4', tr('剪辑后的视频', 'Edited video')] as const] : []),
     ['wav', AudioLines, 'WAV', '16-bit PCM'],
@@ -99,7 +128,7 @@ export function ExportDialog({
   async function download() {
     if (unavailable) return
     if (kind === 'notes') {
-      openNotes()
+      openNotes?.()
       return
     }
     const ac = (ref.current = new AbortController())
@@ -108,6 +137,7 @@ export function ExportDialog({
       (kind === 'json' ? '.wordcut.json' : movie || audio ? '-edited.' + kind : '.' + kind)
     setError('')
     setProgress(0)
+    let rendered: ReturnType<typeof renderAudio> | undefined
     try {
       let blob: Blob
       if (audio || movie) {
@@ -133,35 +163,35 @@ export function ExportDialog({
               ],
             })
           : null
-        if (handle && handle.name.normalize().toLowerCase() === track.name.normalize().toLowerCase())
-          throw new Error(
-            tr(
-              '请用新文件名保存，避免覆盖原片。',
-              'Use a different filename to protect the original media.',
-            ),
+        if (
+          handle &&
+          (track.assets ?? [track]).some(
+            (t) => handle.name.normalize().toLowerCase() === t.name.normalize().toLowerCase(),
           )
+        )
+          throw new Error(
+            tr('请用新文件名保存，避免覆盖原片。', 'Use a different filename to protect the original media.'),
+          )
+        ac.signal.throwIfAborted()
+        if (restore && original) rendered = renderAudio(track)
+        const buffer = rendered?.buffer ?? track.buffer
         if (movie) {
           const { encodeMp4 } = await import('./videoExport')
           ac.signal.throwIfAborted()
           blob = await encodeMp4(
-            track,
+            { ...track, buffer },
             plan,
             setProgress,
             ac.signal,
             await handle?.createWritable(),
             resolution,
+            burn && timed.length ? { rows: timed, style } : undefined,
           )
         } else {
           const encode =
             kind === 'wav' ? (await import('./wav')).encodeWav : (await import('./mp3')).encodeMp3
           ac.signal.throwIfAborted()
-          blob = await encode(
-            track.buffer,
-            plan.clips,
-            setProgress,
-            ac.signal,
-            await handle?.createWritable(),
-          )
+          blob = await encode(buffer, plan.clips, setProgress, ac.signal, await handle?.createWritable())
         }
         ac.signal.throwIfAborted()
         if (handle) {
@@ -171,7 +201,7 @@ export function ExportDialog({
       } else if (xml) {
         const out = timelineXml(track, plan, kind === 'xml' ? 'xml' : 'fcpxml', {
           fps,
-          path: path.trim() || undefined,
+          paths,
         })
         blob = new Blob([out], { type: 'application/xml;charset=utf-8' })
       } else if (kind === 'srt' || kind === 'vtt') {
@@ -179,8 +209,7 @@ export function ExportDialog({
         blob = new Blob([out], {
           type: kind === 'srt' ? 'application/x-subrip;charset=utf-8' : 'text/vtt;charset=utf-8',
         })
-      } else if (kind === 'json')
-        blob = new Blob([projectData(track, tokens)], { type: 'application/json' })
+      } else if (kind === 'json') blob = new Blob([projectData(track, tokens)], { type: 'application/json' })
       else blob = new Blob(['\ufeff', text], { type: 'text/plain;charset=utf-8' })
       if (!blob.size) throw new Error(tr('没有可导出的内容。', 'Nothing to export.'))
       saveAs(blob, filename)
@@ -190,6 +219,8 @@ export function ExportDialog({
         if (!(e instanceof DOMException && e.name === 'AbortError')) setError(message(e))
         setProgress(null)
       }
+    } finally {
+      rendered?.close()
     }
   }
   const disabled = (v: string) =>
@@ -209,26 +240,81 @@ export function ExportDialog({
         </p>
       )}
       <div className="export-grid">
-        {groups.map(([type, Icon, label, desc]) => (
-          <button
-            key={type}
-            aria-pressed={kind === type}
-            className={type === 'mp4' ? 'export-tile export-video' : 'export-tile'}
-            disabled={disabled(type)}
-            onClick={() => {
-              setKind(type)
-              setError('')
-            }}
-          >
-            <Icon size={19} />
-            <span>
-              <strong>{label}</strong>
-              <small>{desc}</small>
-            </span>
-            {type === kind && <Check size={15} />}
-          </button>
-        ))}
+        {groups
+          .filter(([kind]) => kind !== 'notes' || openNotes)
+          .map(([type, Icon, label, desc]) => (
+            <button
+              key={type}
+              aria-pressed={kind === type}
+              className={type === 'mp4' ? 'export-tile export-video' : 'export-tile'}
+              disabled={disabled(type)}
+              onClick={() => {
+                setKind(type)
+                setError('')
+              }}
+            >
+              <Icon size={19} />
+              <span>
+                <strong>{label}</strong>
+                <small>{desc}</small>
+              </span>
+              {type === kind && <Check size={15} />}
+            </button>
+          ))}
       </div>
+      {(audio || movie) && (
+        <div className="audio-choice">
+          <div className="audio-summary">
+            <span>{tr('输出音频', 'Output audio')}</span>
+            <strong>
+              {quality.sampleRate / 1000} kHz ·{' '}
+              {channels === 1
+                ? tr('单声道', 'Mono')
+                : channels === 2
+                  ? tr('立体声', 'Stereo')
+                  : channels + tr(' 声道', ' channels')}
+            </strong>
+          </div>
+          {original && (
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={restore}
+                onChange={(e) => {
+                  setRestore(e.target.checked)
+                  setError('')
+                }}
+              />
+              {tr('从原片重新读取音频', 'Render from original audio')}
+            </label>
+          )}
+          {large && (
+            <small>
+              {tr(
+                '一小时以上的素材用 24 kHz 单声道试听。',
+                'Files of one hour or more use a 24 kHz mono preview. ',
+              )}
+              {unsupportedMix
+                ? tr(
+                    '多于两个声道的长素材保留试听混音。如需原始分轨，请导出 XML。',
+                    'Long files with more than two channels keep the preview mix. Use XML for the original tracks.',
+                  )
+                : original
+                  ? tr(
+                      '从原片读取会保留双声道，文件可能更大。',
+                      'Reading originals preserves stereo and may increase the file size.',
+                    )
+                  : tr('XML 可回链原片。', 'XML links to the originals.')}
+            </small>
+          )}
+          {mb > 96 && diskAvailable() && (
+            <small>
+              {tr('大文件将直接写入所选磁盘。', 'Large exports will stream to your chosen file.')}
+            </small>
+          )}
+        </div>
+      )}
       {settings ? (
         <div className="xml-settings movie-settings">
           <div>
@@ -238,9 +324,7 @@ export function ExportDialog({
               value={resolution}
               disabled={busy || resolutions.length < 2}
               onChange={(e) =>
-                setResolution(
-                  e.target.value === 'source' ? 'source' : (Number(e.target.value) as Resolution),
-                )
+                setResolution(e.target.value === 'source' ? 'source' : (Number(e.target.value) as Resolution))
               }
             >
               {resolutions.map(({ value, width, height }) => (
@@ -252,10 +336,13 @@ export function ExportDialog({
             </select>
             <span>{Math.round(settings.fps * 100) / 100} fps</span>
           </div>
+          {timed.length > 0 && (
+            <CaptionOptions {...{ track, plan, style, setStyle, burn, setBurn, busy }} rows={timed} />
+          )}
           <p className="privacy">
             {tr(
-              '本地编码 H.264 + AAC，保留剪口淡化。字幕需单独导出。预计 ',
-              'H.264 + AAC encoded locally with audio crossfades. Export subtitles separately. Approx. ',
+              '本地编码 H.264 + AAC，保留剪口淡化。预计 ',
+              'H.264 + AAC encoded locally with audio crossfades. Approx. ',
             ) +
               mb.toFixed(1) +
               ' MB'}
@@ -273,15 +360,30 @@ export function ExportDialog({
               ))}
             </select>
           </div>
-          <label htmlFor="path">{tr('原片完整路径（可选）', 'Original file path (optional)')}</label>
-          <input
-            id="path"
-            className="name-field"
-            value={path}
-            disabled={busy}
-            placeholder={'/Users/me/Movies/' + track.name}
-            onChange={(e) => setPath(e.target.value)}
-          />
+          {xmlSources.map((i) => {
+            const source = track.assets?.[i] ?? track
+            const id = 'source-path-' + i
+            return (
+              <Fragment key={i}>
+                <label htmlFor={id} className="source-path-label">
+                  {tr('原片完整路径（可选）', 'Original file path (optional)')}
+                  {track.sequence && ' · ' + (i + 1) + ' · ' + source.name}
+                </label>
+                <input
+                  id={id}
+                  className="name-field"
+                  value={paths[i] ?? ''}
+                  disabled={busy}
+                  placeholder={'/Users/me/Movies/' + source.name}
+                  onChange={(e) => {
+                    const next = paths.slice()
+                    next[i] = e.target.value
+                    setPaths(next)
+                  }}
+                />
+              </Fragment>
+            )
+          })}
           <p className="privacy">
             {tr(
               '剪点对齐到帧。未填写路径时，请在剪辑软件中重新链接原片。仅导出剪点，不含音频淡化。',
@@ -316,6 +418,14 @@ export function ExportDialog({
                 : tr('按说话人分段，使用剪辑后的时间轴。', 'Uses speaker names and the edited timeline.')}
         </p>
       )}
+      {kind === 'json' && track.assets && track.sequence && (
+        <p className="privacy">
+          {tr('恢复时请同时选择这些原片', 'Include these originals when reopening')} ·{' '}
+          {[...new Set([0, ...track.sequence.map((s) => s.asset)])]
+            .map((i) => track.assets![i].name)
+            .join(' · ')}
+        </p>
+      )}
       {movie && loading && (
         <p className="privacy" role="status">
           {tr('正在检查视频编解码器…', 'Checking video codecs…')}
@@ -327,7 +437,15 @@ export function ExportDialog({
         </p>
       )}
       {movie && !loading && advice?.message && !choice && <p className="warning">{advice.message}</p>}
-      {tooLarge && (!movie || advice?.best || choice) && (
+      {riffOverflow && (
+        <p role="alert" className="warning">
+          {tr(
+            'WAV 超过 4 GB。请选择 MP3 或分段导出。',
+            'WAV exceeds 4 GB. Use MP3 or export shorter sections.',
+          )}
+        </p>
+      )}
+      {!riffOverflow && tooLarge && (!movie || advice?.best || choice) && (
         <p className="warning" role="alert">
           {tr(
             '预计超过内存下载上限 400 MB。请在桌面 Chrome 独立标签页中直接写盘。',

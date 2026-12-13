@@ -1,3 +1,4 @@
+import { aacPresentationEnd } from './movieTiming'
 import { PAD, converter } from './resample'
 import type { Input, InputAudioTrack, InputVideoTrack, AudioSampleSink } from 'mediabunny'
 import { tr } from './i18n'
@@ -49,17 +50,40 @@ function checkRange(from: number, to: number, length: number) {
 }
 
 /** Only called on the bundled demo and small, duration-checked files. */
-async function decodeSmall(file: File, sampleRate: number, signal?: AbortSignal): Promise<AudioSource> {
+async function decodeSmall(
+  file: File,
+  sampleRate: number,
+  signal?: AbortSignal,
+  movie?: { audioStart: number; audioEnd: number; packetEnd: number; duration: number },
+): Promise<AudioSource> {
   signal?.throwIfAborted()
   const ctx = new OfflineAudioContext(1, 1, sampleRate)
   const bytes = await file.arrayBuffer()
   signal?.throwIfAborted()
   const pcm = await ctx.decodeAudioData(bytes)
   signal?.throwIfAborted()
-  const { length, numberOfChannels, duration } = pcm
+  // Native decoding may strip timestamps. Only align the returned samples
+  // when the decoded length matches the actual span of audio packets.
+  const { numberOfChannels } = pcm
+  const offset = movie ? Math.round(movie.audioStart * pcm.sampleRate) : 0
+  // Some native decoders apply edit lists. Others return full AAC packets.
+  // Accept only those two known endpoints, never a partial decode.
+  if (
+    movie &&
+    [movie.audioEnd, movie.packetEnd].every((end) => Math.abs(offset + pcm.length - end * pcm.sampleRate) > 1)
+  )
+    throw new MediaError(
+      tr(
+        '浏览器无法按原始时间完整解码音轨。请使用新版 Chrome 或先把视频转为 MP4（H.264 和 AAC）。',
+        'The browser cannot decode the complete audio track in sync. Use a recent Chrome or convert to MP4 (H.264 and AAC).',
+      ),
+    )
+  const length = movie ? Math.round(movie.duration * pcm.sampleRate) : pcm.length
+  const valid = movie ? Math.round(movie.audioEnd * pcm.sampleRate) - offset : pcm.length
+  const duration = length / pcm.sampleRate
   const peaks = peaksFor(duration)
-  const data = Array.from({ length: numberOfChannels }, (_, i) => pcm.getChannelData(i))
-  for (const c of data) addPeaks(peaks, c, 0, length)
+  const data = Array.from({ length: numberOfChannels }, (_, i) => pcm.getChannelData(i).subarray(0, valid))
+  for (const c of data) addPeaks(peaks, c, offset, length)
   return {
     sampleRate: pcm.sampleRate,
     length,
@@ -68,7 +92,14 @@ async function decodeSmall(file: File, sampleRate: number, signal?: AbortSignal)
     peaks,
     async read(start, end) {
       checkRange(start, end, length)
-      return data.map((c) => c.slice(start, end))
+      if (!offset && length === data[0].length) return data.map((c) => c.slice(start, end))
+      return data.map((c) => {
+        const out = new Float32Array(end - start)
+        const from = Math.max(offset, start)
+        const to = Math.min(offset + c.length, end)
+        if (from < to) out.set(c.subarray(from - offset, to - offset), from - start)
+        return out
+      })
     },
   }
 }
@@ -84,6 +115,8 @@ function pagedSource(
   rate: number,
   channels: number,
   long: boolean,
+  audioSeconds: number,
+  ownsInput = true,
 ): AudioSource {
   const sampleRate = long ? 24000 : outputRate(rate)
   const numberOfChannels = long ? 1 : channels
@@ -120,7 +153,11 @@ function pagedSource(
           if (closed) throw new DOMException('Closed', 'AbortError')
           if (sample.sampleRate !== rate || sample.numberOfChannels !== channels) throw errorDecode()
           const base = Math.round((sample.timestamp - origin) * rate) - srcStart
-          const last = Math.min(sample.numberOfFrames, data[0].length - base)
+          const last = Math.min(
+            sample.numberOfFrames,
+            data[0].length - base,
+            Math.round(audioSeconds * rate) - srcStart - base,
+          )
           for (let f = Math.max(0, -base); f < last; f += temp.length) {
             const n = Math.min(temp.length, last - f)
             for (let c = 0; c < channels; c++) {
@@ -174,8 +211,9 @@ function pagedSource(
         try {
           if (closed || !listeners.size) return
           const first = Math.round((sample.timestamp - origin) * sample.sampleRate)
-          for (let f = 0; f < sample.numberOfFrames; f += plane.length) {
-            const n = Math.min(plane.length, sample.numberOfFrames - f)
+          const last = Math.min(sample.numberOfFrames, Math.round(audioSeconds * sample.sampleRate) - first)
+          for (let f = 0; f < last; f += plane.length) {
+            const n = Math.min(plane.length, last - f)
             for (let c = 0; c < sample.numberOfChannels; c++) {
               sample.copyTo(plane, { format: 'f32-planar', planeIndex: c, frameOffset: f, frameCount: n })
               addPeaks(peaks, plane.subarray(0, n), first + f, duration * sample.sampleRate)
@@ -219,8 +257,7 @@ function pagedSource(
         const pcm = await getPage(page)
         const n = Math.min(end - i, pcm[0].length - offset)
         if (n <= 0) throw errorDecode()
-        for (let c = 0; c < numberOfChannels; c++)
-          out[c].set(pcm[c].subarray(offset, offset + n), i - start)
+        for (let c = 0; c < numberOfChannels; c++) out[c].set(pcm[c].subarray(offset, offset + n), i - start)
         i += n
       }
       return out
@@ -235,7 +272,7 @@ function pagedSource(
       closed = true
       listeners.clear()
       pages.clear()
-      input.dispose()
+      if (ownsInput) input.dispose()
     },
   }
 }
@@ -311,15 +348,26 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progre
     if (!audioTrack)
       throw new MediaError(tr('文件没有可读取的音轨。', 'The file has no readable audio track.'))
     const v = await input.getPrimaryVideoTrack()
-    const primary = v ?? audioTrack
-    const origin = Math.max(0, await primary.getFirstTimestamp())
-    const mp3 = (await input.getFormat()) === m.MP3
-    const end = v
-      ? await v.computeDuration()
+    // Keep the container clock for movies. The first picture can arrive after
+    // speech starts, and the last picture need not be the end of the audio.
+    const picture = v
+      ? { start: Math.max(0, await v.getFirstTimestamp()), end: await v.computeDuration() }
+      : undefined
+    const audioStart = Math.max(0, await audioTrack.getFirstTimestamp())
+    const origin = picture ? 0 : audioStart
+    const format = await input.getFormat()
+    const mp3 = format === m.MP3
+    const packetEnd = v
+      ? await audioTrack.computeDuration()
       : mp3
         ? await mp3End(input, audioTrack, file.size, signal, progress)
         : ((await audioTrack.getDurationFromMetadata()) ?? (await audioTrack.computeDuration()))
-    const duration = end - origin
+    const audioEnd =
+      (format === m.MP4 || format === m.QTFF) && (await audioTrack.getCodec()) === 'aac'
+        ? await aacPresentationEnd(file, packetEnd, signal)
+        : packetEnd
+    if (!(audioEnd > audioStart) || (picture && !(picture.end > picture.start))) throw errorLength()
+    const duration = Math.max(audioEnd, picture?.end ?? 0) - origin
     if (!(Number.isFinite(duration) && duration > 0 && Number.isSafeInteger(Math.round(duration * 384000))))
       throw errorLength()
     const [sampleRate, numberOfChannels] = await Promise.all([
@@ -337,12 +385,23 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progre
       duration * outputRate(sampleRate) * numberOfChannels * 4 <= 72 * MiB
     if (small && (!v || !canDecode) && typeof OfflineAudioContext !== 'undefined') {
       try {
-        const buffer = await decodeSmall(file, outputRate(sampleRate), signal)
-        // A native decoder may report an early end on a malformed MP3.
-        // In that case use the indexed page reader, or fail if unavailable.
-        if (!mp3 || Math.abs(buffer.duration - duration) <= 0.05) return { buffer, audio, video, mp3 }
-      } catch {
+        const buffer = await decodeSmall(
+          file,
+          outputRate(sampleRate),
+          signal,
+          picture || audioEnd < packetEnd
+            ? {
+                audioStart: audioStart - origin,
+                audioEnd: audioEnd - origin,
+                packetEnd: packetEnd - origin,
+                duration,
+              }
+            : undefined,
+        )
+        if (Math.abs(buffer.duration - duration) <= 0.05) return { buffer, audio, video, picture, mp3 }
+      } catch (error) {
         signal?.throwIfAborted()
+        if (error instanceof MediaError) throw error
       }
     }
     if (!canDecode) throw errorDecode()
@@ -355,12 +414,37 @@ async function readMedia(file: File, demo: boolean, signal?: AbortSignal, progre
       sampleRate,
       numberOfChannels,
       duration >= 3600,
+      audioEnd - origin,
     )
+    // The editor and render readers have independent page caches and sinks.
+    // Retain stereo and the native 44.1/48 kHz clock when the source supports it.
+    if (
+      duration >= 3600 &&
+      numberOfChannels <= 2 &&
+      (outputRate(sampleRate) !== buffer.sampleRate || numberOfChannels !== buffer.numberOfChannels)
+    ) {
+      buffer.original = {
+        sampleRate: outputRate(sampleRate),
+        numberOfChannels,
+        open: () =>
+          pagedSource(
+            input,
+            new m.AudioSampleSink(audioTrack),
+            origin,
+            buffer.duration,
+            sampleRate,
+            numberOfChannels,
+            false,
+            audioEnd - origin,
+            false,
+          ),
+      }
+    }
     // Validate the first page before committing a new project or uploading anything.
     await buffer.read(0, Math.min(buffer.length, 1))
     signal?.throwIfAborted()
     keepInput = true
-    return { buffer, audio, video, mp3 }
+    return { buffer, audio, video, picture, mp3 }
   } finally {
     signal?.removeEventListener('abort', abort)
     if (!keepInput) input.dispose()
@@ -429,12 +513,10 @@ async function extractAAC(track: Track, signal?: AbortSignal, progress?: Progres
     signal?.throwIfAborted()
     const audio = await input.getPrimaryAudioTrack()
     if (!audio || (await audio.getCodec()) !== 'aac') return null
-    const video = await input.getPrimaryVideoTrack()
-    const origin = video ? Math.max(0, await video.getFirstTimestamp()) : 0
     const start = await audio.getFirstTimestamp()
-    // ADTS doesn't describe timestamp holes. If the stream has been deliberately
-    // offset relative to the picture, encode the synchronized PCM instead.
-    if (Math.abs(start - origin) > 0.05) return null
+    // ADTS cannot describe leading or trailing padding. Preserve the same
+    // clock as the editor by encoding synchronized PCM when padding is needed.
+    if (start > 0 || start < -0.05 || (await audio.computeDuration()) + 0.0001 < track.duration) return null
     const bitrate = await audio.getAverageBitrate()
     if (bitrate && (bitrate * track.duration) / 8 > MAX_UPLOAD * 0.95) return null
     const parts: Blob[] = []
@@ -457,7 +539,7 @@ async function extractAAC(track: Track, signal?: AbortSignal, progress?: Progres
       tracks: 'primary',
       video: { discard: true },
       copy: { mode: 'forced', shiftTolerance: 0.05 },
-      trim: { start: origin, end: origin + track.duration },
+      trim: { start: 0, end: track.duration },
       tags: {},
       showWarnings: false,
     })
@@ -522,8 +604,7 @@ export async function transcriptionAudio(
           async read(start, end) {
             const channels = await src.read(start, end)
             const mono = new Float32Array(end - start)
-            for (const c of channels)
-              for (let i = 0; i < mono.length; i++) mono[i] += c[i] / channels.length
+            for (const c of channels) for (let i = 0; i < mono.length; i++) mono[i] += c[i] / channels.length
             return [mono]
           },
         }

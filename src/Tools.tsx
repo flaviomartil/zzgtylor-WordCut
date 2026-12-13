@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react'
 import {
+  Clapperboard,
+  UsersRound,
+  BookA,
   Sparkles,
   Pause,
   MessageSquareMore,
@@ -19,6 +22,8 @@ import type { RoughOptions } from './RoughDialog'
 import { slider } from './Timeline'
 import type { Suggestion } from './ai'
 interface Props {
+  toolsLocked: boolean
+  studio: (v: 'terms' | 'voices' | 'highlights') => void
   rough: (options: RoughOptions) => void
   preview: (v: Set<number> | null) => void
   tokens: Token[]
@@ -35,6 +40,8 @@ interface Props {
   review: (s: Suggestion, action: 'jump' | 'apply' | 'dismiss') => void
 }
 export function Tools({
+  studio,
+  toolsLocked,
   rough,
   preview,
   tokens,
@@ -68,6 +75,7 @@ export function Tools({
     }
     return { pauses, reviewGaps }
   }, [gaps, tokens, threshold, keep])
+  const uncertain = reviewGaps.some((i) => tokens[i].reviewBefore)
   const list = useMemo(() => {
     const map = new Map<string, number[]>()
     const allowed = new Set(fillerWords)
@@ -106,7 +114,10 @@ export function Tools({
   )
   const optional = list.filter(([k]) => !defaultFillers.includes(k))
   const basic = list.filter(([k]) => defaultFillers.includes(k))
-  const hasWords = useMemo(() => tokens.some((t) => t.kind === 'word' && !t.deleted), [tokens])
+  const hasWords = useMemo(
+    () => tokens.some((t) => t.kind === 'word' && !t.deleted && !t.mediaOnly),
+    [tokens],
+  )
   return (
     <>
       {opened && (
@@ -125,6 +136,20 @@ export function Tools({
             </button>
             <button className="icon mobile-tools" onClick={close} aria-label={tr('关闭', 'Close')}>
               <X />
+            </button>
+          </div>
+          <div className="studio-tools">
+            <button disabled={toolsLocked || !hasWords} onClick={() => studio('terms')}>
+              <BookA size={15} />
+              {tr('自定义词库', 'Glossary')}
+            </button>
+            <button disabled={toolsLocked || !hasWords} onClick={() => studio('voices')}>
+              <UsersRound size={15} />
+              {tr('说话人', 'Speakers')}
+            </button>
+            <button disabled={toolsLocked || !hasWords} onClick={() => studio('highlights')}>
+              <Clapperboard size={15} />
+              {tr('精彩片段', 'Highlights')}
             </button>
           </div>
           <div className="tool-card">
@@ -199,13 +224,22 @@ export function Tools({
                   className="batch check-gaps"
                   {...mark(reviewGaps)}
                   title={tr(
-                    '超过 5 秒的停顿需逐段确认',
-                    'Check each gap over 5 seconds before shortening it',
+                    '长停顿和转写时间不确定的片段需逐段确认',
+                    'Review long gaps and uncertain timestamps before shortening',
                   )}
-                  aria-label={tr(
-                    '试听 ' + reviewGaps.length + ' 处长停顿',
-                    'Review ' + reviewGaps.length + (reviewGaps.length === 1 ? ' long gap' : ' long gaps'),
-                  )}
+                  aria-label={
+                    uncertain
+                      ? tr(
+                          '试听 ' + reviewGaps.length + ' 处待确认停顿',
+                          'Review gaps with uncertain timing',
+                        )
+                      : tr(
+                          '试听 ' + reviewGaps.length + ' 处长停顿',
+                          'Review ' +
+                            reviewGaps.length +
+                            (reviewGaps.length === 1 ? ' long gap' : ' long gaps'),
+                        )
+                  }
                   onClick={() => {
                     preview(null)
                     rough({ threshold, keep, fillers: [], reviewGaps: true })

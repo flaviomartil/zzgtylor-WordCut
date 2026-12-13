@@ -1,4 +1,4 @@
-import { useRef, useEffect, type ReactNode } from 'react'
+import { useRef, useLayoutEffect, useId, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { tr } from './i18n'
 export function Modal({
@@ -12,8 +12,9 @@ export function Modal({
   children: ReactNode
   className?: string
 }) {
+  const titleId = useId()
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current!
     el.showModal()
     const field = el.querySelector<HTMLInputElement>('.name-field')
@@ -21,13 +22,14 @@ export function Modal({
       field.focus()
       field.select()
     }
+    // Close before React detaches the node so native focus restoration can run.
     return () => el.close()
   }, [])
   return (
     <dialog
       ref={ref}
       className={className}
-      aria-label={title}
+      aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault()
         close()
@@ -38,7 +40,7 @@ export function Modal({
     >
       <div className="dialog-inside">
         <div className="modal-head">
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button className="icon" onClick={close} aria-label={tr('关闭', 'Close')}>
             <X />
           </button>

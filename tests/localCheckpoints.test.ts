@@ -113,6 +113,23 @@ test('different sources, models, languages, previews and continuation boundaries
   assert.deepEqual(resumed.words, [{ ...word, speaker: 'B' }])
 })
 
+test('replaying raw windows recovers a shifted boundary and its review marker', async () => {
+  const open = () => openCheckpoint(mediaHash, 'auto', 'tiny', 0, 60, 'A')
+  const job = await open()
+  await job.save(slices[0], [{ ...word, start: 20.1, end: 20.4 }])
+  await job.save(slices[1], [
+    { ...word, start: 19.6, end: 19.9 },
+    { ...word, text: 'next', start: 21, end: 21.3 },
+  ])
+  const resumed = await open()
+  assert.equal(resumed.from, 40)
+  assert.deepEqual(
+    resumed.words.map((w) => w.text),
+    ['first', 'next'],
+  )
+  assert.equal(resumed.words[0].reviewBefore, true)
+})
+
 test('a resumed preview continuation remains on absolute times and skips completed silent windows', async (t) => {
   const source = { ...audio, duration: 120, length: 120 * 16000 }
   const job = await openCheckpoint(mediaHash, 'auto', 'tiny', 60, 120, 'A')

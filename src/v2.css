@@ -17,6 +17,16 @@
   color: var(--violet);
   font-weight: 650;
 }
+.repo-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  color: #35374b;
+  text-decoration: none;
+}
 .lang:hover,
 .draft-btn:hover,
 .ai-link:hover {
@@ -607,6 +617,9 @@
   }
 }
 @media (max-width: 900px) {
+  .repo-link span {
+    display: none;
+  }
   .lang svg,
   .lang i,
   .lang .chosen {
@@ -643,6 +656,9 @@
   }
 }
 @media (max-width: 560px) {
+  .repo-link {
+    padding-inline: 4px;
+  }
   .draft-btn,
   .key-btn {
     padding: 4px;

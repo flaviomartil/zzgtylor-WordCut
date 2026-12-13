@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { tr, type Language } from './i18n'
 import type { Suggestion } from './ai'
-import { memo, useState, useRef, useEffect, useMemo, type PointerEvent } from 'react'
+import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo, type PointerEvent } from 'react'
 import {
   ChevronsDown,
   Pencil,
@@ -126,11 +126,14 @@ const Line = memo(function Line({
     const t = tokens[i]
     if (!show && t.deleted) continue
     const pause = t.kind === 'pause'
+    const overlap = t.protected && !pause
     const seconds = t.keep ? String(t.keep) : (t.end - t.start).toFixed(1)
     const selected = i >= start && i <= end
     const cls = [
       'token',
       pause ? 'silence' : '',
+      t.audible ? 'audible' : '',
+      t.mediaOnly ? 'asset-token' : '',
       t.protected ? 'guarded' : '',
       t.keep ? 'trimmed' : '',
       marked.has(i) ? 'suggested' : '',
@@ -148,36 +151,45 @@ const Line = memo(function Line({
         role="button"
         aria-pressed={selected}
         aria-label={
-          t.protected
-            ? tr('未转写尾段', 'Untranscribed tail')
-            : pause
-              ? tr('停顿 ' + seconds + ' 秒', seconds + ' second gap')
-              : undefined
+          overlap
+            ? tr('重叠发言，音频已锁定', 'Overlapping speech, audio locked') + ' · ' + t.text
+            : t.protected
+              ? tr('未转写尾段', 'Untranscribed tail')
+              : pause
+                ? (t.audible ? tr('可能有人声，请试听 ', 'Possible speech, review ') : '') +
+                  tr('停顿 ' + seconds + ' 秒', seconds + ' second gap')
+                : undefined
         }
         title={
-          (t.protected
-            ? tr('未转写，已锁定 · ', 'Protected tail · ')
-            : pause
-              ? tr('原始停顿 · ', 'Source gap · ')
-              : '') +
+          (overlap
+            ? tr('重叠发言，共用音轨，已锁定 · ', 'Overlapping speech on one track · Audio locked · ')
+            : t.reviewBefore
+              ? tr('转写时间不确定，请试听 · ', 'Uncertain timing · Listen first · ')
+              : t.protected
+                ? tr('未转写，已锁定 · ', 'Protected tail · ')
+                : pause
+                  ? tr('原始停顿 · ', 'Source gap · ')
+                  : '') +
           fmt(t.start, true) +
           ' – ' +
           fmt(t.end, true) +
           (t.deleted ? tr(' · 已删除', ' · Cut') : '')
         }
       >
-        {t.protected ? (
+        {t.protected && pause ? (
           <>
             <LockKeyhole size={13} />
             {tr('未转写', 'Untranscribed')} {fmt(t.end - t.start)}
           </>
         ) : pause ? (
           <>
-            <i /> {seconds}s
+            <i /> {t.audible ? tr('可能有人声 ', 'Check audio ') : ''}
+            {seconds}s
           </>
         ) : (
           <>
             {needsSpace(prev, t.text) ? ' ' : ''}
+            {overlap && <LockKeyhole size={12} aria-hidden="true" />}
             {t.text}
           </>
         )}
@@ -230,9 +242,12 @@ function findMatches(tokens: Token[], query: string, show: boolean) {
 }
 
 interface Props {
+  editBar: import('react').ReactNode
   locale: Language
   suggestions: Suggestion[]
   review: (s: Suggestion, a: 'apply' | 'dismiss' | 'jump') => void
+  repair?: () => void
+  correct: () => void
   rename: (s: string) => void
   jump: { idx: number } | null
   resetGap: (i: number) => void
@@ -254,10 +269,13 @@ interface Props {
 }
 const emptyHits = new Set<number>()
 export function Transcript({
+  editBar,
   locale,
   suggestions,
   review,
   rename,
+  repair,
+  correct,
   jump,
   resetGap,
   history,
@@ -340,6 +358,18 @@ export function Transcript({
     if (force || r.top < v.top + 8 || r.bottom > v.bottom - 42)
       sc.scrollTo({ top: sc.scrollTop + r.top - v.top - v.height * 0.34, behavior: 'smooth' })
   }
+  useLayoutEffect(() => {
+    // Make room for the selection bar only after the pointer is released.
+    // Keep the active end of a range visible without moving text mid-drag.
+    if (!sel || drag.current || playing || search) return
+    const sc = scroller.current
+    const edge = sc?.querySelector<HTMLElement>('[data-idx="' + sel.edge + '"]')
+    if (!sc || !edge) return
+    const box = sc.getBoundingClientRect()
+    const r = edge.getBoundingClientRect()
+    if (r.bottom > box.bottom) sc.scrollTop += r.bottom - box.bottom + 8
+    else if (r.top < box.top) sc.scrollTop += r.top - box.top - 8
+  }, [sel, playing, search])
   useEffect(() => {
     if (jump) {
       setFollow(true)
@@ -362,11 +392,8 @@ export function Transcript({
   }, [q, match, search, matches])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === 'f' &&
-        !document.querySelector('dialog[open]')
-      ) {
+      if (e.isComposing || document.querySelector('dialog[open]')) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         setSearch(true)
         requestAnimationFrame(() => input.current?.select())
@@ -543,6 +570,7 @@ export function Transcript({
           </button>
         </div>
       </div>
+      {editBar}
       {search && (
         <div className="search-bar">
           <Search size={16} />
@@ -651,6 +679,17 @@ export function Transcript({
               · {(tokens[b].end - tokens[a].start).toFixed(1)} {tr('秒', 's')}
             </span>
           </span>
+          {a === b && tokens[a].kind === 'word' && !tokens[a].deleted && !tokens[a].mediaOnly && (
+            <button onClick={correct}>
+              <Pencil size={14} /> {tr('校正文字', 'Correct word')}
+            </button>
+          )}
+          {repair && !focusSuggestion && !(onlyGuarded && tokens[a].kind === 'word') && (
+            <button onClick={repair} aria-label={tr('重新转写选区', 'Retranscribe selection')}>
+              <AudioLines size={15} />
+              {tr('重新转写', 'Retranscribe')}
+            </button>
+          )}
           {focusSuggestion ? (
             <>
               <span className="ng-reason">{focusSuggestion.reason}</span>
@@ -668,7 +707,11 @@ export function Transcript({
               </button>
             </>
           ) : onlyGuarded ? (
-            <span>{tr('未转写，已锁定', 'Protected')}</span>
+            <span>
+              {tokens[a].kind === 'word'
+                ? tr('重叠发言，音频已锁定', 'Overlapping speech · Audio locked')
+                : tr('未转写，已锁定', 'Protected')}
+            </span>
           ) : (
             <>
               {a === b && tokens[a].keep && !tokens[a].deleted && (

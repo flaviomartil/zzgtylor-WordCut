@@ -12,7 +12,7 @@ import {
   saveDraft,
 } from '../src/drafts'
 import { draftWriter } from '../src/useDrafts'
-import type { Track } from '../src/project'
+import { fingerprint, openDocument, projectData, type Track } from '../src/project'
 import { setLanguage } from '../src/i18n'
 
 const file = new File(['voice data'], 'interview.mov', { type: 'video/quicktime', lastModified: 123456 })
@@ -227,4 +227,198 @@ test('reopens real WAV bytes from IndexedDB without re-transcription or a second
   } finally {
     reopened.track.buffer.dispose?.()
   }
+})
+
+test('quota failure while updating recents still permits manual read-only recovery', async (t) => {
+  await saveDraft('older', 0, track(), history())
+  await saveDraft('newer', 0, track(), history())
+  const rows = await listDrafts()
+  const put = t.mock.method(IDBObjectStore.prototype, 'put', () => {
+    throw new DOMException('disk full', 'QuotaExceededError')
+  })
+  assert.deepEqual((await open('older')).history, history())
+  assert.equal(put.mock.callCount(), 1)
+  assert.deepEqual(await listDrafts(), rows)
+})
+
+test('review-required gaps survive IndexedDB and JSON without marking adjacent words', async () => {
+  const h = history()
+  h.tokens[1].reviewBefore = true
+  await saveDraft('review', 0, track(), h)
+  const reopened = await open('review')
+  assert.deepEqual(reopened.history, h)
+  const doc = JSON.parse(projectData(track(), reopened.tokens))
+  doc.tokens[0].reviewBefore = true
+  assert.deepEqual(openDocument(doc, track()).tokens, h.tokens)
+})
+
+const movie = { ...track(), hash: await fingerprint(file) }
+function decodeAt(id: string, duration: number) {
+  return loadDraft(id, undefined, undefined, async (source) => ({ ...movie, file: source, duration }))
+}
+
+test('non-MP3 decoder drift keeps draft, undo and JSON consistent across saves', async () => {
+  for (const lastWord of [3, 5]) {
+    const h =
+      lastWord === 5 ? history() : initial(tokenize([{ start: 0, end: 3, text: 'a', speaker: 'A' }], 5))
+    const id = 'movie-' + lastWord
+    const named = edit(h, { type: 'rename', from: h.tokens.at(-1)!.speaker, to: 'Host' })
+    await saveDraft(id, 0, movie, named)
+    const shorter = await decodeAt(id, 4.94)
+    assert.equal(shorter.tokens.at(-1)?.end, 4.94)
+    assert.deepEqual(
+      openDocument(JSON.parse(projectData(movie, named.tokens)), shorter.track).tokens,
+      shorter.tokens,
+    )
+    const changed = edit(shorter.history, { type: 'toggle', indices: [0] })
+    await saveDraft(id, 1, shorter.track, changed)
+    assert.deepEqual((await decodeAt(id, 4.94)).history, changed)
+    const doc = JSON.parse(projectData(shorter.track, changed.tokens))
+    assert.deepEqual(openDocument(doc, shorter.track).tokens, changed.tokens)
+    const longer = await decodeAt(id, 5)
+    assert.equal(longer.tokens.at(-1)?.protected, true)
+    assert.deepEqual(openDocument(doc, movie).tokens, longer.tokens)
+    const guarded = JSON.parse(projectData(movie, longer.tokens))
+    assert.deepEqual(openDocument(guarded, movie).tokens, longer.tokens)
+    assert.deepEqual(openDocument(guarded, shorter.track).tokens, changed.tokens)
+    await saveDraft(id, 2, movie, longer.history)
+    const again = await decodeAt(id, 4.94)
+    assert.deepEqual(again.history, changed)
+    await saveDraft(id, 3, shorter.track, again.history)
+    assert.deepEqual((await decodeAt(id, 4.94)).history, changed)
+  }
+})
+
+test('repairs v0.4.1 draft and JSON with new metadata but old EOF on the next edit', async () => {
+  const h = history()
+  await saveDraft('legacy', 0, movie, h)
+  const [row] = await listDrafts()
+  await new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open('wordcut-drafts', 1)
+    req.onsuccess = () => {
+      const tx = req.result.transaction('drafts', 'readwrite')
+      tx.objectStore('drafts').put({ ...row, duration: 4.94, scriptEnd: undefined })
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error)
+      req.result.close()
+    }
+  })
+  const repaired = await decodeAt('legacy', 4.94)
+  const doc = JSON.parse(projectData(repaired.track, h.tokens))
+  assert.deepEqual(openDocument(doc, repaired.track).tokens, repaired.tokens)
+  assert.equal(repaired.tokens.at(-1)?.end, 4.94)
+  assert.equal((await listDrafts())[0].revision, 1)
+  await saveDraft('legacy', 1, repaired.track, repaired.history)
+  const [stored] = (await rawStore('scripts')) as { end: number }[][]
+  assert.equal(stored.at(-1)?.end, 4.94)
+})
+
+test('unsafe non-MP3 drift cannot overwrite the original or erase a word', async () => {
+  const h = history()
+  h.tokens.at(-1)!.start = 4.96
+  h.tokens[1].end = 4.96
+  await saveDraft('unsafe', 0, movie, h)
+  const doc = JSON.parse(projectData(movie, h.tokens))
+  for (const duration of [4.94, 4.8, 5.101]) {
+    await assert.rejects(decodeAt('unsafe', duration), /原项目未改动/)
+    assert.throws(() => openDocument(doc, { ...movie, duration }), /原项目未改动/)
+  }
+  await assert.rejects(saveDraft('unsafe', 1, { ...movie, duration: 5.2 }, h), /原项目未改动/)
+  assert.equal((await listDrafts())[0].revision, 1)
+  assert.deepEqual((await decodeAt('unsafe', 5)).history, h)
+})
+
+test('overlapping words keep their own time ranges and never become a recovered tail', async () => {
+  const first = {
+    kind: 'word',
+    text: 'Speaking',
+    start: 0,
+    end: 5,
+    speaker: 'A',
+    protected: true,
+    deleted: false,
+  } as const
+  const second = { ...first, text: 'Yes', start: 1, end: 2, speaker: 'B' }
+  const h = initial([first, second])
+  await saveDraft('overlap', 0, movie, h)
+  assert.deepEqual((await decodeAt('overlap', 5)).history, h)
+  assert.equal((await listDrafts())[0].protectedFrom, undefined)
+  const longer = await decodeAt('overlap', 5.06)
+  assert.deepEqual(longer.tokens.slice(0, 2), h.tokens)
+  assert.equal(longer.tokens[2].kind, 'pause')
+  assert.equal(longer.tokens[2].start, 5)
+  await assert.rejects(decodeAt('overlap', 4.94), /原项目未改动/)
+  await saveDraft(
+    'invalid',
+    0,
+    movie,
+    initial([first, second, { ...second, start: 3, end: 4, protected: false }]),
+  )
+  await assert.rejects(decodeAt('invalid', 5), /草稿数据不完整/)
+})
+
+test('corrections remain sparse across saves, undo, redo and JSON import', async () => {
+  const h = history()
+  const first = edit(h, { type: 'correct', index: 0, to: 'Hello' })
+  await saveDraft('words', 0, track(), first)
+  assert.deepEqual((await open('words')).history, first)
+  const second = edit(first, { type: 'correct', index: 0, to: 'Hi' })
+  await saveDraft('words', 1, track(), second)
+  const reopened = await open('words')
+  assert.deepEqual(reopened.history, second)
+  const [script] = (await rawStore('scripts')) as { text: string }[][]
+  assert.equal(script[0].text, 'a')
+  const [state] = (await rawStore('edits')) as { corrections: unknown[] }[]
+  assert.deepEqual(state.corrections, [[0, 'Hi']])
+  const doc = JSON.parse(projectData(track(), reopened.tokens))
+  assert.deepEqual(openDocument(doc, track()).tokens, second.tokens)
+  const undo = edit(edit(reopened.history, { type: 'undo' }), { type: 'undo' })
+  await saveDraft('words', 2, track(), undo)
+  const restored = await open('words')
+  assert.deepEqual(restored.tokens, h.tokens)
+  assert.deepEqual(edit(edit(restored.history, { type: 'redo' }), { type: 'redo' }), second)
+})
+
+test('protected words allow text correction, but correction history cannot target a pause', async () => {
+  const h = history()
+  h.tokens[0].protected = true
+  const changed = edit(h, { type: 'correct', index: 0, to: 'Hello' })
+  assert.equal(changed.tokens[0].text, 'Hello')
+  await saveDraft('words', 0, track(), changed)
+  const restored = await open('words')
+  assert.deepEqual(restored.history, changed)
+  assert.deepEqual(edit(restored.history, { type: 'undo' }).tokens, h.tokens)
+  changed.undo[0].indices = [1]
+  await saveDraft('broken', 0, track(), changed)
+  await assert.rejects(open('broken'), /草稿数据不完整/)
+})
+
+test('reopen a full caption longer than 120 characters after a structured batch correction', async () => {
+  const original = 'Long text '.repeat(16) + 'John'
+  const t = tokenize([{ speaker: 'Name', start: 0, end: 5, text: original }], 5)
+  const corrected = { ...t[0], text: original.replace('John', 'Joan'), originalText: original }
+  const h = edit(initial(t), {
+    type: 'compose',
+    document: { sequence: [{ asset: 0, start: 0, end: 5 }], tokens: [corrected] },
+  })
+  await saveDraft('long-cue', 0, track(), h)
+  const restored = await open('long-cue')
+  assert.equal(restored.history.tokens[0].text, corrected.text)
+  assert.deepEqual(edit(restored.history, { type: 'undo' }).tokens, t)
+})
+
+test('a waveform cut stops exactly at the next word after draft reload and redo', async () => {
+  const { cutWave } = await import('../src/wave')
+  const { buildPlan } = await import('../src/edl')
+  const { fromTrack } = await import('../src/sequence')
+  const before = history()
+  const { document } = cutWave(fromTrack(before.tokens, 5), 1, 2)
+  const h = edit(before, { type: 'compose', document })
+  await saveDraft('wave', 0, movie, h)
+  const current = (await decodeAt('wave', 5)).history!
+  assert.equal(buildPlan(current.tokens, 5).total, 4)
+  assert.equal(current.tokens[1].waveCut, true)
+  const back = edit(current, { type: 'undo' })
+  assert.equal(buildPlan(back.tokens, 5).total, 5)
+  assert.deepEqual(edit(back, { type: 'redo' }).tokens, h.tokens)
 })
