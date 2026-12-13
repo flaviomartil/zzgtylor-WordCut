@@ -2,9 +2,9 @@
 
 [Try WordCut](https://zzgtylor.github.io/WordCut/) · [Open issues](https://github.com/zzgtylor/WordCut/issues) · [First contributions](https://github.com/zzgtylor/WordCut/labels/good%20first%20issue) · [Help wanted](https://github.com/zzgtylor/WordCut/labels/help%20wanted)
 
-## [Studio preview · local branch](./docs/studio-preview.md)
+## [Studio preview · document editing](./docs/studio-preview.md)
 
-This branch adds local CPU mode, audible-gap checks, selective transcription, looped fine trimming, waveform cuts, original stereo rendering for long files, a media clipboard, paragraph reordering, speaker grouping, subtitle import, glossary corrections, styled MP4 subtitles, highlights and multi-source editing. Try the preview with a copy of a real project. Check cut boundaries, speaker labels, reconnecting files and the final rendered result before wider release.
+The Studio preview adds local CPU mode, audible-gap checks, selective transcription, looped fine trimming, waveform cuts, original stereo rendering for long files, a media clipboard, paragraph reordering, speaker grouping, subtitle import, glossary corrections, styled MP4 subtitles, highlights and multi-source editing. Try the preview with a copy of a real project. Check cut boundaries, speaker labels, reconnecting files and the final rendered result before wider release.
 
 ## [Version 0.4.2 — Reliability Update](./docs/v0.4.2.md)
 
@@ -51,6 +51,6 @@ Prioritize failures that lose edits or corrupt timing. Use the listening and rel
 
 ## 中文
 
-[本地工作室预览版](./docs/studio-preview.md#中文)新增 12 项文稿剪辑工具，支持波形选区与长录音立体声导出。公开版的范围以已发布版本为准。验证重点包括未转写的人声、真实访谈中的说话人区分、多素材重排和成片同步。
+[工作室预览版](./docs/studio-preview.md#中文)新增 12 项文稿剪辑工具，支持波形选区与长录音立体声导出。可直接[打开字剪](https://zzgtylor.github.io/WordCut/)试用。验证重点包括未转写的人声、真实访谈中的说话人区分、多素材重排和成片同步。
 
 0.4.2 增加重叠发言与识别冲突保护、逐词校正、音视频时长校验和草稿恢复。0.4.1 加强了 MP3 尾段、复制、长停顿和自动保存保护。默认在本机转写，可以先试剪一分钟，再继续转写并保留修改。转写后可直接检查粗剪建议，支持的浏览器还能导出 MP4。接下来重点验证本地转写准确率、续转边界、手机竖屏素材和导出后的音画同步，同时继续跟踪真实 Gemini 转写、长时间会话、剪辑软件回链、盲听和误删率。上表列出了已有证据与待验证的范围。想参与可以从第 5、6、7 项开始，欢迎中文反馈。请勿在公开讨论中提交密钥、私人录音或含删减内容的工程。

@@ -4,7 +4,7 @@
 
 ## 中文
 
-本指南对应当前分支。进入项目目录，使用 Node.js 24 运行 `npm ci` 和 `npm run dev`，打开终端显示的本地地址。首次准备模型需要联网。官网演示和旧版工程读取器的功能可能不同。
+[打开字剪](https://zzgtylor.github.io/WordCut/)，直接试剪内置示例。也可以在项目目录用 Node.js 24 依次运行 `npm ci` 和 `npm run dev`，打开终端显示的本地地址。首次准备模型需要联网。重排或拼接后的 v5 工程请用工作室预览版打开。
 
 ### 用一段视频试剪
 
@@ -48,7 +48,7 @@
 
 ## English
 
-This guide covers the current branch. Use Node.js 24 and run `npm ci` and `npm run dev` from the project root. Open the local URL printed by Vite. The first setup downloads the model files. The published site and older project readers may have a different feature set.
+[Open WordCut](https://zzgtylor.github.io/WordCut/) and try the built-in sample. To run locally, use Node.js 24 and run `npm ci` and `npm run dev` from the project root. Open the URL printed by Vite. The first setup downloads the model files. Use the Studio preview to reopen v5 projects with reordered or joined clips.
 
 ### Try a real edit
 

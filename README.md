@@ -2,7 +2,7 @@
 
 **Edit audio and video like a document.** Delete a sentence, move the punchline to the top or paste a second take. Listen to the edit and export an MP4, audio or captions. The local workflow needs no account, API key or media upload.
 
-> **[Studio preview on this branch](./docs/studio-preview.md)** · [Run locally](#run-locally) to try the new editing tools. Links to the public demo below refer to the published build.
+> **[Studio preview guide](./docs/studio-preview.md#english)** · Try the sample in your browser. Select a sentence and press **Backspace** to cut it, or use **Arrange** to move the whole paragraph. Undo restores the original sequence.
 
 **[Open WordCut ↗](https://zzgtylor.github.io/WordCut/)** · [Listen to a real voice](https://zzgtylor.github.io/WordCut/voice/) · [Watch before & after](https://zzgtylor.github.io/WordCut/examples/) · [中文说明](#中文说明)
 
@@ -176,11 +176,11 @@ Can you test a short timeline in your video editor, or share a case where a fill
 
 ## 中文说明
 
-> **[工作室预览版上手指南](./docs/studio-preview.md#中文)** · 本分支可在本地试用 12 项新功能。下方公开演示链接指向已发布版本。
+> **[工作室预览版上手指南](./docs/studio-preview.md#中文)** · 打开浏览器里的示例，选中一句话按退格键，或用「重排段落」把结论移到开头。按 ⌘Z 或 Ctrl+Z 可以撤销。
 
 [查看 v0.4.2 可靠性更新](./docs/v0.4.2.md#中文说明) · 选中一个词，点击「校正文字」可更正文稿和字幕，原声与时间戳保持不变。锁图标表示重叠发言共用音轨，文稿与字幕会保留双方内容。
 
-**像改 Word 文档一样剪音频和视频。** 删掉一句口误，把结论移到开头，再粘贴一段补录，声音和画面会跟着文稿走。 默认在浏览器本地转写，无需注册、填写密钥或上传素材。试听粗剪后，可以直接导出 MP4、音频或字幕。原文件保持完整。
+**像改 Word 文档一样剪音频和视频。** 删掉一句口误，把结论移到开头，再粘贴一段补录，声音和画面会跟着文稿走。默认在浏览器本地转写，无需注册、填写密钥或上传素材。试听粗剪后，可以直接导出 MP4、音频或字幕。原文件保持完整。
 
 **[打开字剪](https://zzgtylor.github.io/WordCut/)** · [英文原音 30.0 秒](./public/demo-en.mp3) → [剪后 22.4 秒](./docs/after.mp3) · [配套字幕](./docs/after.srt)
 

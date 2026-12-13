@@ -1,6 +1,6 @@
 # Which editor fits your recording?
 
-> The WordCut row describes the [local Studio preview](./studio-preview.md). The public demo may differ.
+> [Try the Studio preview](https://zzgtylor.github.io/WordCut/) or read the [editing guide](./studio-preview.md#english).
 
 Suppose you have a single-camera interview with three false starts. You want to check the cuts by ear, send the producer a clean transcript and deliver either a finished video or an editable timeline.
 
@@ -16,6 +16,6 @@ Suppose you have a single-camera interview with three false starts. You want to 
 - **Private audio.** WordCut downloads the local model and runtime from the site on first use, about 65 MB with Tiny or 101 MB with Base. Your media stays on the device unless you choose cloud transcription. Try the first minute and check timings before processing a longer recording. For speaker labels, you can import a multi-speaker word array.
 - **Picture and sound.** WordCut previews the picture alongside the edited soundtrack on compatible browsers and exports MP4 at a constant rate up to 60 fps. It rounds XML cuts to video frames and assumes a constant frame rate and zero starting timecode. Check sync near both ends after relinking. To keep the preview crossfades, place the exported WAV at zero and mute the original audio. For recordings of an hour or more, WordCut previews a 24 kHz mono soundtrack. Supported long mono and stereo recordings can be rendered from their original audio.
 
-**中文速览**　WordCut 本地预览版支持免密钥转写，可以按文稿重排和拼接多个视频或录音。编辑时可同步预览画面和音轨，浏览器支持相应编解码器时可直接导出 MP4。可烧录字幕或单独导出字幕。需要编排多轨时，可把 XML 时间轴带到桌面剪辑软件，先拿短片检查首尾同步和剪口听感。
+**中文速览**　WordCut 工作室预览版支持免密钥转写，可以按文稿重排和拼接多个视频或录音。编辑时可同步预览画面和音轨，浏览器支持相应编解码器时可直接导出 MP4。可烧录字幕或单独导出字幕。需要编排多轨时，可把 XML 时间轴带到桌面剪辑软件，先拿短片检查首尾同步和剪口听感。
 
-The other editor entries follow the vendor manual review of 12 December 2026. The WordCut row reflects this branch. This comparison covers documented workflows. We have not benchmarked accuracy or speed across products or verified every timeline import in a desktop editor.
+The other editor entries follow the vendor manual review of 12 December 2026. The WordCut row covers the Studio preview. This comparison covers documented workflows. We have not benchmarked accuracy or speed across products or verified every timeline import in a desktop editor.
